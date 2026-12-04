@@ -28,9 +28,9 @@ var app = builder.Build();
 app.UseCors("ShipSharinClient");
 
 app.MapGet("/api/vessels", async (
-    bool includeSimulated,
     TelemetryQueryRepository repo,
-    CancellationToken ct) =>
+    CancellationToken ct,
+    bool includeSimulated = false) =>
 {
     var vessels = await repo.GetVesselsWithLatestAsync(includeSimulated, ct);
     return Results.Ok(vessels);
@@ -38,11 +38,11 @@ app.MapGet("/api/vessels", async (
 
 app.MapGet("/api/vessels/{vesselId:long}/route", async (
     long vesselId,
-    DateTimeOffset? from,
-    DateTimeOffset? to,
-    bool includeSimulated,
     TelemetryQueryRepository repo,
-    CancellationToken ct) =>
+    CancellationToken ct,
+    DateTimeOffset? from = null,
+    DateTimeOffset? to = null,
+    bool includeSimulated = false) =>
 {
     DateTimeOffset effectiveTo = to ?? DateTimeOffset.UtcNow;
     DateTimeOffset effectiveFrom = from ?? effectiveTo.AddHours(-24);
@@ -60,12 +60,12 @@ app.MapGet("/api/geofences", async (
 });
 
 app.MapGet("/api/trips", async (
-    long? vesselId,
-    DateTimeOffset? from,
-    DateTimeOffset? to,
-    bool includeSimulated,
     TelemetryQueryRepository repo,
-    CancellationToken ct) =>
+    CancellationToken ct,
+    long? vesselId = null,
+    DateTimeOffset? from = null,
+    DateTimeOffset? to = null,
+    bool includeSimulated = false) =>
 {
     var trips = await repo.GetTripsAsync(vesselId, from, to, includeSimulated, ct);
     decimal totalDumpM3 = trips.Sum(t => t.EstimatedDumpM3 ?? 0m);
