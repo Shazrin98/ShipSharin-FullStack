@@ -1,0 +1,322 @@
+using Npgsql;
+using NpgsqlTypes;
+
+namespace ShipSharin.Api.Services;
+
+public sealed record VesselStatusDto(
+    long VesselId,
+    string Imei,
+    string VesselCode,
+    string VesselName,
+    string VesselType,
+    decimal DraftEmptyM,
+    decimal DraftFullM,
+    decimal HopperCapacityM3,
+    LatestTelemetryDto? LatestTelemetry
+);
+
+public sealed record LatestTelemetryDto(
+    long LogId,
+    DateTimeOffset RecordedAt,
+    double Latitude,
+    double Longitude,
+    decimal? SpeedKmh,
+    short? HeadingDeg,
+    decimal? DraftMeters,
+    int? Ain1Mv,
+    int? ExtVoltageMv,
+    short? BatteryPct,
+    short? GsmSignal,
+    long? TripId,
+    bool IsSimulated
+);
+
+public sealed record RoutePointDto(
+    long LogId,
+    DateTimeOffset RecordedAt,
+    double Latitude,
+    double Longitude,
+    decimal? SpeedKmh,
+    short? HeadingDeg,
+    decimal? DraftMeters,
+    long? TripId,
+    bool IsSimulated
+);
+
+public sealed record GeofenceDto(
+    long GeofenceId,
+    string Name,
+    string ZoneType,
+    string GeoJsonGeometry
+);
+
+public sealed record TripDto(
+    long TripId,
+    long VesselId,
+    string Status,
+    DateTimeOffset StartedAt,
+    DateTimeOffset? EndedAt,
+    decimal? StartDraftM,
+    decimal? EndDraftM,
+    decimal? EstimatedDumpM3,
+    bool IsSimulated,
+    long? ParentTripId
+);
+
+public sealed class TelemetryQueryRepository(string connectionString)
+{
+    public async Task<IReadOnlyList<VesselStatusDto>> GetVesselsWithLatestAsync(
+        bool includeSimulated, CancellationToken ct)
+    {
+        await using var conn = new NpgsqlConnection(connectionString);
+        await conn.OpenAsync(ct);
+
+        string simFilter = includeSimulated ? "" : "AND tl.is_simulated = FALSE";
+
+        string sql = $"""
+            SELECT
+                v.vessel_id,
+                v.imei,
+                v.vessel_code,
+                v.vessel_name,
+                v.vessel_type,
+                v.draft_empty_m,
+                v.draft_full_m,
+                v.hopper_capacity_m3,
+                lat_tl.log_id,
+                lat_tl.recorded_at,
+                ST_Y(lat_tl.position) AS lat,
+                ST_X(lat_tl.position) AS lon,
+                lat_tl.speed_kmh,
+                lat_tl.heading_deg,
+                lat_tl.draft_meters,
+                lat_tl.ain1_mv,
+                lat_tl.ext_voltage_mv,
+                lat_tl.battery_pct,
+                lat_tl.gsm_signal,
+                lat_tl.trip_id,
+                lat_tl.is_simulated
+            FROM vessels v
+            LEFT JOIN LATERAL (
+                SELECT
+                    tl.log_id,
+                    tl.recorded_at,
+                    tl.position,
+                    tl.speed_kmh,
+                    tl.heading_deg,
+                    tl.draft_meters,
+                    tl.ain1_mv,
+                    tl.ext_voltage_mv,
+                    tl.battery_pct,
+                    tl.gsm_signal,
+                    tl.trip_id,
+                    tl.is_simulated
+                FROM telemetry_logs tl
+                WHERE tl.vessel_id = v.vessel_id
+                  {simFilter}
+                ORDER BY tl.recorded_at DESC, tl.log_id DESC
+                LIMIT 1
+            ) lat_tl ON TRUE
+            WHERE v.is_active = TRUE
+            ORDER BY v.vessel_code ASC;
+            """;
+
+        await using var cmd = new NpgsqlCommand(sql, conn);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+
+        var results = new List<VesselStatusDto>();
+        while (await reader.ReadAsync(ct))
+        {
+            LatestTelemetryDto? latest = reader.IsDBNull(8)
+                ? null
+                : new LatestTelemetryDto(
+                    LogId: reader.GetInt64(8),
+                    RecordedAt: reader.GetFieldValue<DateTimeOffset>(9),
+                    Latitude: reader.GetDouble(10),
+                    Longitude: reader.GetDouble(11),
+                    SpeedKmh: reader.IsDBNull(12) ? null : reader.GetDecimal(12),
+                    HeadingDeg: reader.IsDBNull(13) ? null : reader.GetInt16(13),
+                    DraftMeters: reader.IsDBNull(14) ? null : reader.GetDecimal(14),
+                    Ain1Mv: reader.IsDBNull(15) ? null : reader.GetInt32(15),
+                    ExtVoltageMv: reader.IsDBNull(16) ? null : reader.GetInt32(16),
+                    BatteryPct: reader.IsDBNull(17) ? null : reader.GetInt16(17),
+                    GsmSignal: reader.IsDBNull(18) ? null : reader.GetInt16(18),
+                    TripId: reader.IsDBNull(19) ? null : reader.GetInt64(19),
+                    IsSimulated: reader.GetBoolean(20)
+                );
+
+            results.Add(new VesselStatusDto(
+                VesselId: reader.GetInt64(0),
+                Imei: reader.GetString(1),
+                VesselCode: reader.GetString(2),
+                VesselName: reader.GetString(3),
+                VesselType: reader.GetString(4),
+                DraftEmptyM: reader.GetDecimal(5),
+                DraftFullM: reader.GetDecimal(6),
+                HopperCapacityM3: reader.GetDecimal(7),
+                LatestTelemetry: latest
+            ));
+        }
+
+        return results;
+    }
+
+    public async Task<IReadOnlyList<RoutePointDto>> GetRouteAsync(
+        long vesselId,
+        DateTimeOffset from,
+        DateTimeOffset to,
+        bool includeSimulated,
+        CancellationToken ct)
+    {
+        await using var conn = new NpgsqlConnection(connectionString);
+        await conn.OpenAsync(ct);
+
+        string simFilter = includeSimulated ? "" : "AND is_simulated = FALSE";
+
+        string sql = $"""
+            SELECT
+                log_id,
+                recorded_at,
+                ST_Y(position) AS lat,
+                ST_X(position) AS lon,
+                speed_kmh,
+                heading_deg,
+                draft_meters,
+                trip_id,
+                is_simulated
+            FROM telemetry_logs
+            WHERE vessel_id = @vesselId
+              AND recorded_at >= @fromUtc
+              AND recorded_at <= @toUtc
+              {simFilter}
+            ORDER BY recorded_at ASC, log_id ASC;
+            """;
+
+        await using var cmd = new NpgsqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("vesselId", vesselId);
+        cmd.Parameters.Add("fromUtc", NpgsqlDbType.TimestampTz).Value = from.UtcDateTime;
+        cmd.Parameters.Add("toUtc", NpgsqlDbType.TimestampTz).Value = to.UtcDateTime;
+
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        var points = new List<RoutePointDto>();
+
+        while (await reader.ReadAsync(ct))
+        {
+            points.Add(new RoutePointDto(
+                LogId: reader.GetInt64(0),
+                RecordedAt: reader.GetFieldValue<DateTimeOffset>(1),
+                Latitude: reader.GetDouble(2),
+                Longitude: reader.GetDouble(3),
+                SpeedKmh: reader.IsDBNull(4) ? null : reader.GetDecimal(4),
+                HeadingDeg: reader.IsDBNull(5) ? null : reader.GetInt16(5),
+                DraftMeters: reader.IsDBNull(6) ? null : reader.GetDecimal(6),
+                TripId: reader.IsDBNull(7) ? null : reader.GetInt64(7),
+                IsSimulated: reader.GetBoolean(8)
+            ));
+        }
+
+        return points;
+    }
+
+    public async Task<IReadOnlyList<GeofenceDto>> GetActiveGeofencesAsync(CancellationToken ct)
+    {
+        await using var conn = new NpgsqlConnection(connectionString);
+        await conn.OpenAsync(ct);
+
+        const string sql = """
+            SELECT
+                geofence_id,
+                name,
+                zone_type,
+                ST_AsGeoJSON(boundary) AS geojson
+            FROM geofences
+            WHERE is_active = TRUE
+            ORDER BY geofence_id ASC;
+            """;
+
+        await using var cmd = new NpgsqlCommand(sql, conn);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+
+        var zones = new List<GeofenceDto>();
+        while (await reader.ReadAsync(ct))
+        {
+            zones.Add(new GeofenceDto(
+                GeofenceId: reader.GetInt64(0),
+                Name: reader.GetString(1),
+                ZoneType: reader.GetString(2),
+                GeoJsonGeometry: reader.GetString(3)
+            ));
+        }
+
+        return zones;
+    }
+
+    public async Task<IReadOnlyList<TripDto>> GetTripsAsync(
+        long? vesselId,
+        DateTimeOffset? from,
+        DateTimeOffset? to,
+        bool includeSimulated,
+        CancellationToken ct)
+    {
+        await using var conn = new NpgsqlConnection(connectionString);
+        await conn.OpenAsync(ct);
+
+        var conditions = new List<string>();
+        if (!includeSimulated)
+            conditions.Add("is_simulated = FALSE");
+        if (vesselId.HasValue)
+            conditions.Add("vessel_id = @vesselId");
+        if (from.HasValue)
+            conditions.Add("started_at >= @fromUtc");
+        if (to.HasValue)
+            conditions.Add("started_at <= @toUtc");
+
+        string whereClause = conditions.Count > 0 ? "WHERE " + string.Join(" AND ", conditions) : "";
+
+        string sql = $"""
+            SELECT
+                trip_id,
+                vessel_id,
+                status,
+                started_at,
+                ended_at,
+                start_draft_m,
+                end_draft_m,
+                estimated_dump_m3,
+                is_simulated,
+                parent_trip_id
+            FROM trips
+            {whereClause}
+            ORDER BY started_at DESC, trip_id DESC;
+            """;
+
+        await using var cmd = new NpgsqlCommand(sql, conn);
+        if (vesselId.HasValue)
+            cmd.Parameters.AddWithValue("vesselId", vesselId.Value);
+        if (from.HasValue)
+            cmd.Parameters.Add("fromUtc", NpgsqlDbType.TimestampTz).Value = from.Value.UtcDateTime;
+        if (to.HasValue)
+            cmd.Parameters.Add("toUtc", NpgsqlDbType.TimestampTz).Value = to.Value.UtcDateTime;
+
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        var trips = new List<TripDto>();
+
+        while (await reader.ReadAsync(ct))
+        {
+            trips.Add(new TripDto(
+                TripId: reader.GetInt64(0),
+                VesselId: reader.GetInt64(1),
+                Status: reader.GetString(2),
+                StartedAt: reader.GetFieldValue<DateTimeOffset>(3),
+                EndedAt: reader.IsDBNull(4) ? null : reader.GetFieldValue<DateTimeOffset>(4),
+                StartDraftM: reader.IsDBNull(5) ? null : reader.GetDecimal(5),
+                EndDraftM: reader.IsDBNull(6) ? null : reader.GetDecimal(6),
+                EstimatedDumpM3: reader.IsDBNull(7) ? null : reader.GetDecimal(7),
+                IsSimulated: reader.GetBoolean(8),
+                ParentTripId: reader.IsDBNull(9) ? null : reader.GetInt64(9)
+            ));
+        }
+
+        return trips;
+    }
+}
