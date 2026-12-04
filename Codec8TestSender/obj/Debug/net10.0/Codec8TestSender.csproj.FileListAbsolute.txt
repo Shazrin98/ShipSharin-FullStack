@@ -1,0 +1,14 @@
+C:\Users\jack-\OneDrive\Desktop\ShipSharin\Codec8TestSender\bin\Debug\net10.0\Codec8TestSender.exe
+C:\Users\jack-\OneDrive\Desktop\ShipSharin\Codec8TestSender\bin\Debug\net10.0\Codec8TestSender.deps.json
+C:\Users\jack-\OneDrive\Desktop\ShipSharin\Codec8TestSender\bin\Debug\net10.0\Codec8TestSender.runtimeconfig.json
+C:\Users\jack-\OneDrive\Desktop\ShipSharin\Codec8TestSender\bin\Debug\net10.0\Codec8TestSender.dll
+C:\Users\jack-\OneDrive\Desktop\ShipSharin\Codec8TestSender\bin\Debug\net10.0\Codec8TestSender.pdb
+C:\Users\jack-\OneDrive\Desktop\ShipSharin\Codec8TestSender\obj\Debug\net10.0\Codec8TestSender.GeneratedMSBuildEditorConfig.editorconfig
+C:\Users\jack-\OneDrive\Desktop\ShipSharin\Codec8TestSender\obj\Debug\net10.0\Codec8TestSender.AssemblyInfoInputs.cache
+C:\Users\jack-\OneDrive\Desktop\ShipSharin\Codec8TestSender\obj\Debug\net10.0\Codec8TestSender.AssemblyInfo.cs
+C:\Users\jack-\OneDrive\Desktop\ShipSharin\Codec8TestSender\obj\Debug\net10.0\Codec8TestSender.csproj.CoreCompileInputs.cache
+C:\Users\jack-\OneDrive\Desktop\ShipSharin\Codec8TestSender\obj\Debug\net10.0\Codec8TestSender.dll
+C:\Users\jack-\OneDrive\Desktop\ShipSharin\Codec8TestSender\obj\Debug\net10.0\refint\Codec8TestSender.dll
+C:\Users\jack-\OneDrive\Desktop\ShipSharin\Codec8TestSender\obj\Debug\net10.0\Codec8TestSender.pdb
+C:\Users\jack-\OneDrive\Desktop\ShipSharin\Codec8TestSender\obj\Debug\net10.0\Codec8TestSender.genruntimeconfig.cache
+C:\Users\jack-\OneDrive\Desktop\ShipSharin\Codec8TestSender\obj\Debug\net10.0\ref\Codec8TestSender.dll
