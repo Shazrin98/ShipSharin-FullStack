@@ -12,3 +12,4 @@ C:\Users\jack-\OneDrive\Desktop\ShipSharin\Codec8TestSender\obj\Debug\net10.0\re
 C:\Users\jack-\OneDrive\Desktop\ShipSharin\Codec8TestSender\obj\Debug\net10.0\Codec8TestSender.pdb
 C:\Users\jack-\OneDrive\Desktop\ShipSharin\Codec8TestSender\obj\Debug\net10.0\Codec8TestSender.genruntimeconfig.cache
 C:\Users\jack-\OneDrive\Desktop\ShipSharin\Codec8TestSender\obj\Debug\net10.0\ref\Codec8TestSender.dll
+C:\Users\jack-\OneDrive\Desktop\ShipSharin\Codec8TestSender\obj\Debug\net10.0\Codec8TestSender.sourcelink.json

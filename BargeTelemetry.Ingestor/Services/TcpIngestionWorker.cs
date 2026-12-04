@@ -11,6 +11,7 @@ public sealed class TcpIngestionWorker(
     IConfiguration config,
     TelemetryRepository repository,
     GeofenceTripService tripService,
+    TelemetryNotifier notifier,
     ILogger<TcpIngestionWorker> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -132,6 +133,25 @@ public sealed class TcpIngestionWorker(
 
                             await tripService.ProcessIngestedPointAsync(
                                 vessel!.VesselId, insertedLogId, insertedRecordedAt, rec.Longitude, rec.Latitude, draftM, ct);
+
+                            await notifier.NotifyTelemetryUpdatedAsync(
+                                new TelemetryPushPayload(
+                                    VesselId: vessel!.VesselId,
+                                    VesselCode: vessel.VesselCode,
+                                    RecordedAt: insertedRecordedAt,
+                                    Latitude: rec.Latitude,
+                                    Longitude: rec.Longitude,
+                                    SpeedKmh: rec.SpeedKmh,
+                                    HeadingDeg: (short)rec.AngleDeg,
+                                    DraftMeters: draftM,
+                                    Ain1Mv: ain1Mv,
+                                    ExtVoltageMv: extVoltMv,
+                                    BatteryPct: battPct,
+                                    GsmSignal: gsmSig,
+                                    TripId: null,
+                                    IsSimulated: false
+                                ),
+                            ct);
                         }
 
                         // Reply with 4-byte big-endian record count ACK
