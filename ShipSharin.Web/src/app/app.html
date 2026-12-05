@@ -1,0 +1,99 @@
+<div class="dashboard">
+  <header class="topbar">
+    <div>
+      <h1>ShipSharin Fleet &amp; Telemetry</h1>
+      <span class="sub">SignalR: <strong>{{ hubState() }}</strong></span>
+    </div>
+    <div class="controls">
+      <label class="toggle">
+        <input
+          type="checkbox"
+          [checked]="includeSimulated()"
+          (change)="toggleSimulated($any($event.target).checked)"
+        />
+        Include Simulated
+      </label>
+      <label class="toggle">
+        <input
+          type="checkbox"
+          [checked]="showRoute()"
+          (change)="toggleRoute($any($event.target).checked)"
+        />
+        Show Route
+      </label>
+      <button type="button" (click)="refreshAll()" [disabled]="loading()">
+        {{ loading() ? 'Refreshing...' : 'Refresh' }}
+      </button>
+    </div>
+  </header>
+
+  @if (errorMsg()) {
+    <div class="error-banner">{{ errorMsg() }}</div>
+  }
+
+  <main class="main-grid">
+    <section class="map-panel">
+      <div id="shipsharin-map"></div>
+    </section>
+
+    <aside class="side-panel">
+      <div class="card">
+        <h2>Vessels</h2>
+        @for (v of vessels(); track v.vesselId) {
+          <button
+            type="button"
+            class="vessel-btn"
+            [class.active]="v.vesselId === selectedVesselId()"
+            (click)="selectVessel(v.vesselId)"
+          >
+            <div><strong>{{ v.vesselCode }}</strong> — {{ v.vesselName }}</div>
+            <small>{{ v.vesselType }} | IMEI {{ v.imei }}</small>
+          </button>
+        } @empty {
+          <p class="muted">No active vessels found.</p>
+        }
+      </div>
+
+      @if (selectedVessel(); as active) {
+        <div class="card">
+          <h2>Telemetry — {{ active.vesselCode }}</h2>
+          @if (active.latestTelemetry; as lt) {
+            <div class="metrics">
+              <div><span>Position</span><strong>{{ lt.latitude | number:'1.5-5' }}, {{ lt.longitude | number:'1.5-5' }}</strong></div>
+              <div><span>Speed / Heading</span><strong>{{ lt.speedKmh ?? 0 }} km/h / {{ lt.headingDeg ?? 0 }}°</strong></div>
+              <div><span>Draft / AIN1</span><strong>{{ lt.draftMeters ?? '-' }} m ({{ lt.ain1Mv ?? '-' }} mV)</strong></div>
+              <div><span>Ext Volt / Batt</span><strong>{{ lt.extVoltageMv ?? '-' }} mV / {{ lt.batteryPct ?? '-' }}%</strong></div>
+              <div><span>GSM Signal</span><strong>{{ lt.gsmSignal ?? '-' }}</strong></div>
+              <div><span>Last Fix</span><strong>{{ lt.recordedAt | date:'short' }}</strong></div>
+            </div>
+          } @else {
+            <p class="muted">No telemetry recorded yet.</p>
+          }
+        </div>
+      }
+
+      <div class="card">
+        <h2>Trips &amp; Volume</h2>
+        <div class="summary-row">
+          <div><span>Total Trips</span><strong>{{ tripsSummary().totalTrips }}</strong></div>
+          <div><span>Est. Dump</span><strong>{{ tripsSummary().totalDumpM3 | number:'1.2-2' }} m³</strong></div>
+        </div>
+        <div class="trip-list">
+          @for (t of tripsSummary().trips; track t.tripId) {
+            <div class="trip-row">
+              <div>
+                <strong>Trip #{{ t.tripId }}</strong> ({{ t.status }})
+                @if (t.isSimulated) {
+                  <span class="badge">SIM (Parent #{{ t.parentTripId }})</span>
+                }
+              </div>
+              <div>{{ t.estimatedDumpM3 ?? 0 }} m³ | Draft {{ t.startDraftM ?? '-' }}m → {{ t.endDraftM ?? '-' }}m</div>
+            </div>
+          } @empty {
+            <p class="muted">No trips in current filter.</p>
+          }
+        </div>
+      </div>
+    </aside>
+  </main>
+</div>
