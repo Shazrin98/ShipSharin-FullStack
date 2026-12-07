@@ -225,12 +225,18 @@ app.MapPost("/api/internal/telemetry-events", async (
     return Results.Accepted();
 });
 
-app.MapPost("/api/admin/simulations/start", (
+app.MapPost("/api/admin/simulations/start", async (
     SimulationStartRequest req,
-    SimulationRunnerService simRunner) =>
+    SimulationRunnerService simRunner,
+    CancellationToken ct) =>
 {
-    var status = simRunner.Start(req);
-    return Results.Accepted($"/api/admin/simulations/status?vesselId={req.VesselId}", status);
+    var result = await simRunner.TryStartAsync(req, ct);
+    if (!result.Ok)
+    {
+        return Results.BadRequest(new { error = result.Error });
+    }
+
+    return Results.Accepted($"/api/admin/simulations/status?vesselId={req.VesselId}", result.Status);
 }).RequireAuthorization(policy => policy.RequireRole("Admin"));
 
 app.MapPost("/api/admin/simulations/stop", (

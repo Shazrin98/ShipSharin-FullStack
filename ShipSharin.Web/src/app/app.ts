@@ -20,6 +20,8 @@ import {
   TripsSummaryResponse,
   VesselStatus
 } from './services/telemetry-stream.service';
+import { environment } from '../environments/environment.dev';
+// import { environment } from '../environments/environment.prod'; // Uncomment this line and comment the dev import above when deploying to production
 
 @Component({
   selector: 'app-root',
@@ -77,6 +79,37 @@ export class App implements OnInit, OnDestroy {
   readonly creatingGeofence = signal(false);
   readonly editingGeofenceId = signal<number | null>(null);
 
+  // Simulation controls
+  readonly simPanelOpen = signal(false);
+  readonly simVesselId = signal<number>(1);
+  readonly simCorridor = signal<string>('KPERLIS');
+  readonly simTripCount = signal<number>(3);
+  readonly simStepDelayMs = signal<number>(1500);
+  readonly simBusy = signal(false);
+  readonly simStatusMessage = signal<string | null>(null);
+  readonly simLiveStatus = signal<{
+    isRunning: boolean;
+    currentTrip: number;
+    totalTrips: number;
+    currentStep: number;
+    totalSteps: number;
+    corridor: string;
+    lastError?: string | null;
+  } | null>(null);
+
+  readonly loadZones = computed(() =>
+    this.geofences().filter((z) => z.zoneType === 'LOAD_ZONE')
+  );
+
+  readonly dumpZones = computed(() =>
+    this.geofences().filter((z) => z.zoneType === 'DUMP_ZONE')
+  );
+
+  readonly simLoadGeofenceId = signal<number | null>(null);
+  readonly simDumpGeofenceId = signal<number | null>(null);
+
+  private simPollTimer: ReturnType<typeof setInterval> | null = null;
+
   private L: typeof LeafletNamespace | null = null;
   private map: LeafletNamespace.Map | null = null;
   private geofenceLayerGroup: LeafletNamespace.LayerGroup | null = null;
@@ -121,7 +154,7 @@ export class App implements OnInit, OnDestroy {
         this.loadTripsAndRoute(evt.vesselId);
       }
     });
-    
+
     effect(() => {
       const alert = this.streamService.geofenceAlerts();
       if (!alert || !this.currentUser()) return;
@@ -361,8 +394,8 @@ export class App implements OnInit, OnDestroy {
 
     const editId = this.editingGeofenceId();
     const url = editId
-      ? `http://localhost:5231/api/admin/geofences/${editId}`
-      : 'http://localhost:5231/api/admin/geofences';
+      ? `${environment.apiBaseUrl}/api/admin/geofences/${editId}`
+      : `${environment.apiBaseUrl}/api/admin/geofences`;
     const method = editId ? 'PUT' : 'POST';
 
     try {
@@ -430,7 +463,7 @@ export class App implements OnInit, OnDestroy {
   async deleteGeofence(zone: GeofenceItem): Promise<void> {
     this.createGeofenceStatus.set(null);
     try {
-      const res = await fetch(`http://localhost:5231/api/admin/geofences/${zone.geofenceId}`, {
+      const res = await fetch(`${environment.apiBaseUrl}/api/admin/geofences/${zone.geofenceId}`, {
         method: 'DELETE',
         credentials: 'include'
       });
@@ -640,5 +673,126 @@ export class App implements OnInit, OnDestroy {
 
   selectedVessel(): VesselStatus | undefined {
     return this.vessels().find((v) => v.vesselId === this.selectedVesselId());
+  }
+
+  toggleSimPanel(): void {
+    this.simStatusMessage.set(null);
+    const next = !this.simPanelOpen();
+    this.simPanelOpen.set(next);
+    if (next) {
+      const selected = this.selectedVesselId() ?? this.vessels()[0]?.vesselId ?? 1;
+      this.simVesselId.set(selected);
+      void this.refreshSimStatus();
+    }
+  }
+
+  async refreshSimStatus(): Promise<void> {
+    const vesselId = this.simVesselId();
+    if (!vesselId) return;
+
+    try {
+      const res = await fetch(
+        `${environment.apiBaseUrl}/api/admin/simulations/status?vesselId=${vesselId}`,
+        { credentials: 'include' }
+      );
+      if (res.ok) {
+        const data = await res.json();
+        this.simLiveStatus.set(data);
+        if (!data.isRunning && this.simPollTimer) {
+          clearInterval(this.simPollTimer);
+          this.simPollTimer = null;
+        }
+      }
+    } catch {
+      // Ignore transient poll error
+    }
+  }
+
+  async startSimulation(): Promise<void> {
+    const vesselId = Number(this.simVesselId());
+    const vessel = this.vessels().find((v) => v.vesselId === vesselId);
+    const vesselCode = vessel?.vesselCode ?? 'GALLE 2001';
+    const loadGeofenceId = this.simLoadGeofenceId() ?? this.loadZones()[0]?.geofenceId ?? null;
+    const dumpGeofenceId = this.simDumpGeofenceId() ?? this.dumpZones()[0]?.geofenceId ?? null;
+    const tripCount = Math.min(20, Math.max(1, Number(this.simTripCount()) || 1));
+    const stepDelayMs = Math.min(15000, Math.max(300, Number(this.simStepDelayMs()) || 1500));
+
+    if (!loadGeofenceId || !dumpGeofenceId) {
+      this.simStatusMessage.set('Select both an active Dredging Zone and Dumping Zone first.');
+      return;
+    }
+
+    this.simBusy.set(true);
+    this.simStatusMessage.set(null);
+
+    try {
+      const res = await fetch(`${environment.apiBaseUrl}/api/admin/simulations/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          vesselId,
+          vesselCode,
+          loadGeofenceId,
+          dumpGeofenceId,
+          tripCount,
+          stepDelayMs
+        })
+      });
+
+      if (!res.ok) {
+        const errText = await res.text();
+        this.simStatusMessage.set(`Start failed (${res.status}): ${errText}`);
+        return;
+      }
+
+      const status = await res.json();
+      this.simLiveStatus.set(status);
+      this.simStatusMessage.set(`Started ${tripCount} simulated trip(s).`);
+
+      if (this.simPollTimer) {
+        clearInterval(this.simPollTimer);
+      }
+      this.simPollTimer = setInterval(() => {
+        void this.refreshSimStatus();
+      }, 1500);
+    } catch {
+      this.simStatusMessage.set('Network error starting simulation.');
+    } finally {
+      this.simBusy.set(false);
+    }
+  }
+
+  async stopSimulation(): Promise<void> {
+    const vesselId = Number(this.simVesselId());
+    this.simBusy.set(true);
+    this.simStatusMessage.set(null);
+
+    try {
+      const res = await fetch(
+        `${environment.apiBaseUrl}/api/admin/simulations/stop?vesselId=${vesselId}`,
+        {
+          method: 'POST',
+          credentials: 'include'
+        }
+      );
+
+      if (!res.ok) {
+        const errText = await res.text();
+        this.simStatusMessage.set(`Stop failed (${res.status}): ${errText}`);
+        return;
+      }
+
+      if (this.simPollTimer) {
+        clearInterval(this.simPollTimer);
+        this.simPollTimer = null;
+      }
+      await this.refreshSimStatus();
+      this.simStatusMessage.set('Simulation stopped.');
+    } catch {
+      this.simStatusMessage.set('Network error stopping simulation.');
+    } finally {
+      this.simBusy.set(false);
+    }
   }
 }

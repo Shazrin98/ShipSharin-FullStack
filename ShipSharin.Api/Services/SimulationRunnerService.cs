@@ -7,7 +7,9 @@ namespace ShipSharin.Api.Services;
 public sealed record SimulationStartRequest(
     long VesselId,
     string VesselCode,
-    string Corridor, // "KPERLIS" or "MERSING"
+    string? Corridor = null,
+    long? LoadGeofenceId = null,
+    long? DumpGeofenceId = null,
     int TripCount = 3,
     int StepDelayMs = 1500
 );
@@ -62,34 +64,17 @@ public sealed class SimulationRunnerService(
 
     public SimulationStatusDto Start(SimulationStartRequest request)
     {
-        int tripCount = Math.Clamp(request.TripCount, 1, 20);
-        int delayMs = Math.Clamp(request.StepDelayMs, 300, 15000);
-        string corridor = string.Equals(request.Corridor, "MERSING", StringComparison.OrdinalIgnoreCase)
-            ? "MERSING"
-            : "KPERLIS";
-
-        // Cancel any prior simulation running for this vessel
-        Stop(request.VesselId);
-
-        var cts = new CancellationTokenSource();
-        _activeRuns[request.VesselId] = cts;
-
-        var waypoints = BuildCorridorWaypoints(corridor);
-        var initialStatus = new SimulationStatusDto(
-            request.VesselId,
-            request.VesselCode,
-            corridor,
-            IsRunning: true,
-            CurrentTrip: 0,
-            TotalTrips: tripCount,
-            CurrentStep: 0,
-            TotalSteps: waypoints.Count);
-
-        _statuses[request.VesselId] = initialStatus;
-
-        _ = Task.Run(() => RunLoopAsync(request.VesselId, request.VesselCode, corridor, tripCount, delayMs, waypoints, cts.Token), cts.Token);
-
-        return initialStatus;
+        return TryStartAsync(request, CancellationToken.None).GetAwaiter().GetResult().Status
+            ?? new SimulationStatusDto(
+                request.VesselId,
+                request.VesselCode,
+                (request.Corridor ?? string.Empty).Trim().ToUpperInvariant(),
+                IsRunning: false,
+                CurrentTrip: 0,
+                TotalTrips: Math.Clamp(request.TripCount, 1, 20),
+                CurrentStep: 0,
+                TotalSteps: 0,
+                LastError: "Failed to start simulation.");
     }
 
     private async Task RunLoopAsync(
@@ -99,26 +84,22 @@ public sealed class SimulationRunnerService(
         int tripCount,
         int delayMs,
         IReadOnlyList<SimWaypoint> waypoints,
+        IReadOnlyList<ActiveGeofenceZone> activeZones,
         CancellationToken ct)
     {
         try
         {
-            var zones = await repo.GetActiveGeofencesAsync(ct);
-            var activeZones = zones
-                .Select(z => new ActiveGeofenceZone(z.GeofenceId, z.Name, z.ZoneType, z.GeoJsonGeometry))
-                .ToList();
-
             var effectiveWaypoints = BuildWaypointsFromZones(corridor, activeZones) ?? waypoints;
 
             for (int trip = 1; trip <= tripCount; trip++)
             {
                 ct.ThrowIfCancellationRequested();
 
-                for (int step = 0; step < waypoints.Count; step++)
+                for (int step = 0; step < effectiveWaypoints.Count; step++)
                 {
                     ct.ThrowIfCancellationRequested();
 
-                    var wp = waypoints[step];
+                    var wp = effectiveWaypoints[step];
                     var now = DateTimeOffset.UtcNow;
 
                     _statuses[vesselId] = new SimulationStatusDto(
@@ -129,9 +110,8 @@ public sealed class SimulationRunnerService(
                         CurrentTrip: trip,
                         TotalTrips: tripCount,
                         CurrentStep: step + 1,
-                        TotalSteps: waypoints.Count);
+                        TotalSteps: effectiveWaypoints.Count);
 
-                    // Match your existing TelemetryPushDto properties in Program.cs
                     var pushPayload = new TelemetryPushDto(
                         vesselId,
                         vesselCode,
@@ -172,8 +152,8 @@ public sealed class SimulationRunnerService(
                 IsRunning: false,
                 CurrentTrip: tripCount,
                 TotalTrips: tripCount,
-                CurrentStep: waypoints.Count,
-                TotalSteps: waypoints.Count);
+                CurrentStep: effectiveWaypoints.Count,
+                TotalSteps: effectiveWaypoints.Count);
         }
         catch (OperationCanceledException)
         {
@@ -214,25 +194,136 @@ public sealed class SimulationRunnerService(
         }
     }
 
-    private static IReadOnlyList<SimWaypoint>? BuildWaypointsFromZones(
-    string corridor,
-    IReadOnlyList<ActiveGeofenceZone> activeZones)
+    public async Task<(bool Ok, string? Error, SimulationStatusDto? Status)> TryStartAsync(
+        SimulationStartRequest request,
+        CancellationToken ct)
     {
-        string filter = corridor.Trim().ToUpperInvariant();
+        var zones = await repo.GetActiveGeofencesAsync(ct);
+        var activeZones = zones
+            .Select(z => new ActiveGeofenceZone(z.GeofenceId, z.Name, z.ZoneType, z.GeoJsonGeometry))
+            .ToList();
 
-        var loadZone = activeZones
-            .FirstOrDefault(z =>
-                string.Equals(z.ZoneType, "LOAD_ZONE", StringComparison.OrdinalIgnoreCase) &&
-                z.Name.Contains(filter, StringComparison.OrdinalIgnoreCase))
-            ?? activeZones.FirstOrDefault(z =>
+        ActiveGeofenceZone? loadZone = null;
+        ActiveGeofenceZone? dumpZone = null;
+
+        if (request.LoadGeofenceId.HasValue || request.DumpGeofenceId.HasValue)
+        {
+            if (!request.LoadGeofenceId.HasValue || !request.DumpGeofenceId.HasValue)
+            {
+                return (false, "Both LoadGeofenceId and DumpGeofenceId are required when selecting by zone ID.", null);
+            }
+
+            loadZone = activeZones.FirstOrDefault(z =>
+                z.GeofenceId == request.LoadGeofenceId.Value &&
                 string.Equals(z.ZoneType, "LOAD_ZONE", StringComparison.OrdinalIgnoreCase));
 
-        var dumpZone = activeZones
-            .FirstOrDefault(z =>
-                string.Equals(z.ZoneType, "DUMP_ZONE", StringComparison.OrdinalIgnoreCase) &&
-                z.Name.Contains(filter, StringComparison.OrdinalIgnoreCase))
-            ?? activeZones.FirstOrDefault(z =>
+            dumpZone = activeZones.FirstOrDefault(z =>
+                z.GeofenceId == request.DumpGeofenceId.Value &&
                 string.Equals(z.ZoneType, "DUMP_ZONE", StringComparison.OrdinalIgnoreCase));
+
+            if (loadZone is null || dumpZone is null)
+            {
+                return (false, "Selected Dredging (LOAD_ZONE) or Dumping (DUMP_ZONE) geofence is not active or does not match its zone type.", null);
+            }
+        }
+        else
+        {
+            string filter = (request.Corridor ?? string.Empty).Trim().ToUpperInvariant();
+            if (string.IsNullOrWhiteSpace(filter))
+            {
+                return (false, "Select a Dredging Zone and Dumping Zone, or provide a Corridor name.", null);
+            }
+
+            loadZone = activeZones.FirstOrDefault(z =>
+                string.Equals(z.ZoneType, "LOAD_ZONE", StringComparison.OrdinalIgnoreCase) &&
+                z.Name.Contains(filter, StringComparison.OrdinalIgnoreCase));
+
+            dumpZone = activeZones.FirstOrDefault(z =>
+                string.Equals(z.ZoneType, "DUMP_ZONE", StringComparison.OrdinalIgnoreCase) &&
+                z.Name.Contains(filter, StringComparison.OrdinalIgnoreCase));
+
+            if (loadZone is null || dumpZone is null)
+            {
+                return (false, $"No active LOAD_ZONE and DUMP_ZONE pair found matching '{filter}'.", null);
+            }
+        }
+
+        var waypoints = BuildWaypointsFromZonePair(loadZone, dumpZone);
+        if (waypoints is null)
+        {
+            return (false, "Could not extract polygon coordinates from the selected geofences.", null);
+        }
+
+        string label = !string.IsNullOrWhiteSpace(request.Corridor)
+            ? request.Corridor.Trim().ToUpperInvariant()
+            : $"{loadZone.Name} -> {dumpZone.Name}";
+
+        int tripCount = Math.Clamp(request.TripCount, 1, 20);
+        int delayMs = Math.Clamp(request.StepDelayMs, 300, 15000);
+
+        Stop(request.VesselId);
+
+        var cts = new CancellationTokenSource();
+        _activeRuns[request.VesselId] = cts;
+
+        var initialStatus = new SimulationStatusDto(
+            request.VesselId,
+            request.VesselCode,
+            label,
+            IsRunning: true,
+            CurrentTrip: 0,
+            TotalTrips: tripCount,
+            CurrentStep: 0,
+            TotalSteps: waypoints.Count);
+
+        _statuses[request.VesselId] = initialStatus;
+
+        _ = Task.Run(
+            () => RunLoopAsync(request.VesselId, request.VesselCode, label, tripCount, delayMs, waypoints, activeZones, cts.Token),
+            cts.Token);
+
+        return (true, null, initialStatus);
+    }
+
+    private static IReadOnlyList<SimWaypoint>? BuildWaypointsFromZonePair(
+        ActiveGeofenceZone loadZone,
+        ActiveGeofenceZone dumpZone)
+    {
+        if (!TryGetPolygonInteriorPoint(loadZone.GeoJsonGeometry, out double loadLat, out double loadLon) ||
+            !TryGetPolygonInteriorPoint(dumpZone.GeoJsonGeometry, out double dumpLat, out double dumpLon))
+        {
+            return null;
+        }
+
+        double midLat = (loadLat + dumpLat) / 2.0;
+        double midLon = (loadLon + dumpLon) / 2.0;
+
+        return new SimWaypoint[]
+        {
+            new(loadLat - 0.0020, loadLon - 0.0020, 8.0m, 45, 1.2m, "APPROACH_LOAD"),
+            new(loadLat, loadLon, 3.5m, 65, 3.5m, "LOADING_DREDGING"),
+            new(midLat, midLon, 14.0m, 135, 3.5m, "TRANSIT_TO_DUMP"),
+            new(dumpLat, dumpLon, 4.0m, 180, 3.5m, "ENTER_DUMP"),
+            new(dumpLat, dumpLon, 2.5m, 180, 1.0m, "DUMPING"),
+            new(dumpLat + 0.0050, dumpLon, 13.0m, 0, 1.0m, "EXIT_DUMP_RETURN")
+        };
+    }
+
+    private static IReadOnlyList<SimWaypoint>? BuildWaypointsFromZones(
+        string corridor,
+        IReadOnlyList<ActiveGeofenceZone> activeZones)
+    {
+        string filter = corridor.Trim().ToUpperInvariant();
+        if (string.IsNullOrWhiteSpace(filter))
+            return null;
+
+        var loadZone = activeZones.FirstOrDefault(z =>
+            string.Equals(z.ZoneType, "LOAD_ZONE", StringComparison.OrdinalIgnoreCase) &&
+            z.Name.Contains(filter, StringComparison.OrdinalIgnoreCase));
+
+        var dumpZone = activeZones.FirstOrDefault(z =>
+            string.Equals(z.ZoneType, "DUMP_ZONE", StringComparison.OrdinalIgnoreCase) &&
+            z.Name.Contains(filter, StringComparison.OrdinalIgnoreCase));
 
         if (loadZone is null || dumpZone is null)
             return null;
@@ -248,12 +339,12 @@ public sealed class SimulationRunnerService(
 
         return new SimWaypoint[]
         {
-        new(loadLat - 0.0020, loadLon - 0.0020, 8.0m, 45, 1.2m, "APPROACH_LOAD"),
-        new(loadLat, loadLon, 3.5m, 65, 3.5m, "LOADING_DREDGING"),
-        new(midLat, midLon, 14.0m, 135, 3.5m, "TRANSIT_TO_DUMP"),
-        new(dumpLat, dumpLon, 4.0m, 180, 3.5m, "ENTER_DUMP"),
-        new(dumpLat, dumpLon, 2.5m, 180, 1.0m, "DUMPING"),
-        new(dumpLat + 0.0050, dumpLon, 13.0m, 0, 1.0m, "EXIT_DUMP_RETURN")
+            new(loadLat - 0.0020, loadLon - 0.0020, 8.0m, 45, 1.2m, "APPROACH_LOAD"),
+            new(loadLat, loadLon, 3.5m, 65, 3.5m, "LOADING_DREDGING"),
+            new(midLat, midLon, 14.0m, 135, 3.5m, "TRANSIT_TO_DUMP"),
+            new(dumpLat, dumpLon, 4.0m, 180, 3.5m, "ENTER_DUMP"),
+            new(dumpLat, dumpLon, 2.5m, 180, 1.0m, "DUMPING"),
+            new(dumpLat + 0.0050, dumpLon, 13.0m, 0, 1.0m, "EXIT_DUMP_RETURN")
         };
     }
 

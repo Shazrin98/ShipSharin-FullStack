@@ -54,6 +54,12 @@
       </button>
       }
 
+      @if (isAdmin()) {
+      <button type="button" class="secondary-btn" (click)="toggleSimPanel()">
+        Simulate Trips
+      </button>
+      }
+
       <label class="date-group">
         <span>From</span>
         <input type="date" [(ngModel)]="fromDateInput" />
@@ -312,6 +318,86 @@
         </div>
       </div>
       }
+    </div>
+  </section>
+  }
+
+  @if (isAdmin() && simPanelOpen()) {
+  <section class="sim-panel" aria-label="Simulate Trips">
+    <div class="geofence-modal-header">
+      <strong>Simulate Trips (Admin)</strong>
+      <button type="button" class="toast-close" (click)="toggleSimPanel()">×</button>
+    </div>
+
+    <label class="geofence-field">
+      <span>Vessel</span>
+      <select [value]="simVesselId()" (change)="simVesselId.set(+$any($event.target).value); refreshSimStatus()">
+        @for (v of vessels(); track v.vesselId) {
+        <option [value]="v.vesselId">{{ v.vesselCode }} — {{ v.vesselName }}</option>
+        }
+      </select>
+    </label>
+
+    <!-- <label class="geofence-field">
+      <span>Corridor / Zone Name</span>
+      <input type="text" [value]="simCorridor()" (input)="simCorridor.set($any($event.target).value)"
+        placeholder="KPERLIS, MERSING, or custom zone name" />
+    </label> -->
+
+    <label class="geofence-field">
+      <span>Dredging Zone (LOAD_ZONE)</span>
+      <select [value]="simLoadGeofenceId() ?? ''"
+        (change)="simLoadGeofenceId.set($any($event.target).value ? +$any($event.target).value : null)">
+        @for (z of loadZones(); track z.geofenceId) {
+        <option [value]="z.geofenceId">{{ z.name }}</option>
+        }
+      </select>
+    </label>
+
+    <label class="geofence-field">
+      <span>Dumping Zone (DUMP_ZONE)</span>
+      <select [value]="simDumpGeofenceId() ?? ''"
+        (change)="simDumpGeofenceId.set($any($event.target).value ? +$any($event.target).value : null)">
+        @for (z of dumpZones(); track z.geofenceId) {
+        <option [value]="z.geofenceId">{{ z.name }}</option>
+        }
+      </select>
+    </label>
+
+    <label class="geofence-field">
+      <span>Number of Trips (1–20)</span>
+      <input type="number" min="1" max="20" [value]="simTripCount()"
+        (input)="simTripCount.set(+$any($event.target).value)" />
+    </label>
+
+    <label class="geofence-field">
+      <span>Step Delay (ms)</span>
+      <input type="number" min="300" max="15000" step="100" [value]="simStepDelayMs()"
+        (input)="simStepDelayMs.set(+$any($event.target).value)" />
+    </label>
+
+    @if (simLiveStatus(); as st) {
+    <div class="sim-progress">
+      <span>Status: {{ st.isRunning ? 'Running' : 'Idle' }}</span>
+      <span>Trip {{ st.currentTrip }}/{{ st.totalTrips }} · Step {{ st.currentStep }}/{{ st.totalSteps }}</span>
+      @if (st.lastError) {
+      <div class="geence-error">{{ st.lastError }}</div>
+      }
+    </div>
+    }
+
+    @if (simStatusMessage()) {
+    <div class="sim-status-msg">{{ simStatusMessage() }}</div>
+    }
+
+    <div class="geofence-actions">
+      <button type="button" class="secondary-btn" [disabled]="simBusy() || !simLiveStatus()?.isRunning"
+        (click)="stopSimulation()">
+        Stop
+      </button>
+      <button type="button" class="primary-btn" [disabled]="simBusy()" (click)="startSimulation()">
+        {{ simBusy() ? 'Starting...' : 'Start Simulation' }}
+      </button>
     </div>
   </section>
   }
