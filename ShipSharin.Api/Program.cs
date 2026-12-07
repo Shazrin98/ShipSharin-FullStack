@@ -48,6 +48,8 @@ builder.Services.AddSignalR();
 
 builder.Services.AddSingleton<GeofenceTransitionTracker>();
 
+builder.Services.AddSingleton<SimulationRunnerService>();
+
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("ShipSharinClient", policy =>
@@ -223,8 +225,76 @@ app.MapPost("/api/internal/telemetry-events", async (
     return Results.Accepted();
 });
 
+app.MapPost("/api/admin/simulations/start", (
+    SimulationStartRequest req,
+    SimulationRunnerService simRunner) =>
+{
+    var status = simRunner.Start(req);
+    return Results.Accepted($"/api/admin/simulations/status?vesselId={req.VesselId}", status);
+}).RequireAuthorization(policy => policy.RequireRole("Admin"));
+
+app.MapPost("/api/admin/simulations/stop", (
+    long vesselId,
+    SimulationRunnerService simRunner) =>
+{
+    bool stopped = simRunner.Stop(vesselId);
+    return Results.Ok(new { vesselId, stopped });
+}).RequireAuthorization(policy => policy.RequireRole("Admin"));
+
+app.MapGet("/api/admin/simulations/status", (
+    long vesselId,
+    SimulationRunnerService simRunner) =>
+{
+    var status = simRunner.GetStatus(vesselId);
+    return status is null ? Results.NotFound() : Results.Ok(status);
+}).RequireAuthorization(policy => policy.RequireRole("Admin"));
+
+app.MapPost("/api/admin/geofences", async (
+    CreateGeofenceRequest req,
+    TelemetryQueryRepository repo,
+    CancellationToken ct) =>
+{
+    string zoneType = req.ZoneType.Trim().ToUpperInvariant();
+    if (zoneType is not ("LOAD_ZONE" or "DUMP_ZONE"))
+    {
+        return Results.BadRequest(new { error = "zoneType must be LOAD_ZONE or DUMP_ZONE." });
+    }
+
+    if (req.LatLngPoints is null || req.LatLngPoints.Length < 3)
+    {
+        return Results.BadRequest(new { error = "At least 3 [lat, lng] points are required." });
+    }
+
+    var ring = req.LatLngPoints
+        .Select(p => $"{p[1].ToString(System.Globalization.CultureInfo.InvariantCulture)} {p[0].ToString(System.Globalization.CultureInfo.InvariantCulture)}")
+        .ToList();
+
+    if (ring[0] != ring[^1])
+    {
+        ring.Add(ring[0]);
+    }
+
+    string wkt = $"POLYGON(({string.Join(", ", ring)}))";
+
+    var created = await repo.CreateGeofenceAsync(req.Name.Trim(), zoneType, wkt, ct);
+
+    return Results.Created($"/api/geofences/{created.GeofenceId}", new
+    {
+        geofenceId = created.GeofenceId,
+        name = created.Name,
+        zoneType = created.ZoneType,
+        isActive = created.IsActive
+    });
+}).RequireAuthorization(policy => policy.RequireRole("Admin"));
+
 app.MapHub<TelemetryHub>("/hubs/telemetry").RequireAuthorization();
 
 app.Run();
 
 public sealed record LoginRequest(string Username, string Password);
+
+public sealed record CreateGeofenceRequest(
+    string Name,
+    string ZoneType, // "LOAD_ZONE" or "DUMP_ZONE"
+    double[][] LatLngPoints // e.g. [[6.316, 100.025], [6.320, 100.025], [6.320, 100.030], [6.316, 100.030]]
+);

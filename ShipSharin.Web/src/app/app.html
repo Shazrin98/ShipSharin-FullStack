@@ -48,6 +48,12 @@
       </label>
       }
 
+      @if (isAdmin()) {
+      <button type="button" class="secondary-btn" (click)="toggleCreateGeofence()">
+        + Geofence
+      </button>
+      }
+
       <label class="date-group">
         <span>From</span>
         <input type="date" [(ngModel)]="fromDateInput" />
@@ -255,6 +261,46 @@
     </div>
     }
   </aside>
+  }
+
+  @if (isAdmin() && createGeofenceOpen()) {
+  <section class="geofence-modal" aria-label="Create Geofence">
+    <div class="geofence-modal-header">
+      <strong>Create Geofence Zone</strong>
+      <button type="button" class="toast-close" (click)="toggleCreateGeofence()">×</button>
+    </div>
+
+    <label class="geofence-field">
+      <span>Zone Name</span>
+      <input type="text" [value]="newGeofenceName()" (input)="newGeofenceName.set($any($event.target).value)"
+        placeholder="e.g. DUMPING TEST KPERLIS" />
+    </label>
+
+    <label class="geofence-field">
+      <span>Zone Type</span>
+      <select [value]="newGeofenceType()" (change)="newGeofenceType.set($any($event.target).value)">
+        <option value="LOAD_ZONE">LOAD_ZONE (Dredging)</option>
+        <option value="DUMP_ZONE">DUMP_ZONE (Dumping)</option>
+      </select>
+    </label>
+
+    <label class="geofence-field">
+      <span>Coordinates (one "lat, lng" per line)</span>
+      <textarea rows="5" [value]="newGeofenceCoordsText()"
+        (input)="newGeofenceCoordsText.set($any($event.target).value)"></textarea>
+    </label>
+
+    @if (createGeofenceStatus()) {
+    <div class="geofence-error">{{ createGeofenceStatus() }}</div>
+    }
+
+    <div class="geofence-actions">
+      <button type="button" class="secondary-btn" (click)="toggleCreateGeofence()">Cancel</button>
+      <button type="button" class="primary-btn" [disabled]="creatingGeofence()" (click)="submitNewGeofence()">
+        {{ creatingGeofence() ? 'Saving...' : 'Save Geofence' }}
+      </button>
+    </div>
+  </section>
   }
 
 </div>

@@ -65,6 +65,17 @@ export class App implements OnInit, OnDestroy {
   readonly alertsDrawerOpen = signal(false);
   private nextToastId = 1;
 
+  // Geofence creation
+  readonly createGeofenceOpen = signal(false);
+  readonly newGeofenceName = signal('');
+  readonly newGeofenceType = signal<'LOAD_ZONE' | 'DUMP_ZONE'>('LOAD_ZONE');
+  // One "lat, lng" pair per line
+  readonly newGeofenceCoordsText = signal(
+    '6.3160, 100.0250\n6.3200, 100.0250\n6.3200, 100.0300\n6.3160, 100.0300'
+  );
+  readonly createGeofenceStatus = signal<string | null>(null);
+  readonly creatingGeofence = signal(false);
+
   private L: typeof LeafletNamespace | null = null;
   private map: LeafletNamespace.Map | null = null;
   private geofenceLayerGroup: LeafletNamespace.LayerGroup | null = null;
@@ -310,6 +321,69 @@ export class App implements OnInit, OnDestroy {
   clearSelectedTrip(): void {
     this.selectedTripId.set(null);
     this.refreshMapOverlays();
+  }
+
+  toggleCreateGeofence(): void {
+    this.createGeofenceStatus.set(null);
+    this.createGeofenceOpen.update((v) => !v);
+  }
+
+  async submitNewGeofence(): Promise<void> {
+    const name = this.newGeofenceName().trim();
+    if (!name) {
+      this.createGeofenceStatus.set('Enter a geofence name.');
+      return;
+    }
+
+    const lines = this.newGeofenceCoordsText()
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+
+    const points: number[][] = [];
+    for (const line of lines) {
+      const parts = line.split(',').map((p) => Number(p.trim()));
+      if (parts.length !== 2 || Number.isNaN(parts[0]) || Number.isNaN(parts[1])) {
+        this.createGeofenceStatus.set(`Invalid coordinate line: "${line}". Use "lat, lng".`);
+        return;
+      }
+      points.push([parts[0], parts[1]]);
+    }
+
+    if (points.length < 3) {
+      this.createGeofenceStatus.set('Enter at least 3 "lat, lng" points to form a polygon.');
+      return;
+    }
+
+    this.creatingGeofence.set(true);
+    this.createGeofenceStatus.set(null);
+
+    try {
+      const res = await fetch('http://localhost:5231/api/admin/geofences', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          name,
+          zoneType: this.newGeofenceType(),
+          latLngPoints: points
+        })
+      });
+
+      if (!res.ok) {
+        const errText = await res.text();
+        this.createGeofenceStatus.set(`Failed (${res.status}): ${errText}`);
+        return;
+      }
+
+      this.newGeofenceName.set('');
+      this.createGeofenceOpen.set(false);
+      this.refreshAll();
+    } catch {
+      this.createGeofenceStatus.set('Network error calling /api/admin/geofences.');
+    } finally {
+      this.creatingGeofence.set(false);
+    }
   }
 
   async refreshAll(): Promise<void> {

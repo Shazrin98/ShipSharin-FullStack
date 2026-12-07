@@ -427,6 +427,57 @@ small {
   text-align: center;
 }
 
+.geofence-modal {
+  position: fixed;
+  top: 4.5rem;
+  right: 1rem;
+  z-index: 1300;
+  width: 340px;
+  background: #0f172a;
+  border: 1px solid #475569;
+  border-radius: 10px;
+  padding: 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.7);
+}
+
+.geofence-modal-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.geofence-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.8rem;
+}
+
+.geofence-field input,
+.geofence-field select,
+.geofence-field textarea {
+  background: #1e293b;
+  color: #f8fafc;
+  border: 1px solid #475569;
+  border-radius: 6px;
+  padding: 0.45rem 0.55rem;
+  font-size: 0.82rem;
+}
+
+.geofence-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+.geofence-error {
+  font-size: 0.78rem;
+  color: #fca5a5;
+}
+
 .link-btn {
   background: transparent;
   color: #fbbf24;

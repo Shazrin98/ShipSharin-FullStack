@@ -161,6 +161,36 @@ public sealed class TelemetryQueryRepository(string connectionString)
         return results;
     }
 
+    public async Task<(long GeofenceId, string Name, string ZoneType, bool IsActive)> CreateGeofenceAsync(
+    string name,
+    string zoneType,
+    string polygonWkt,
+    CancellationToken ct)
+    {
+        await using var conn = new NpgsqlConnection(connectionString);
+        await conn.OpenAsync(ct);
+
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+        INSERT INTO geofences (name, zone_type, is_active, boundary)
+        VALUES (@name, @zoneType, TRUE, ST_GeomFromText(@wkt, 4326))
+        RETURNING geofence_id, name, zone_type, is_active;
+        """;
+        cmd.Parameters.AddWithValue("name", name);
+        cmd.Parameters.AddWithValue("zoneType", zoneType);
+        cmd.Parameters.AddWithValue("wkt", polygonWkt);
+
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        await reader.ReadAsync(ct);
+
+        return (
+            reader.GetInt64(0),
+            reader.GetString(1),
+            reader.GetString(2),
+            reader.GetBoolean(3)
+        );
+    }
+
     public async Task<IReadOnlyList<RoutePointDto>> GetRouteAsync(
         long vesselId,
         DateTimeOffset from,
