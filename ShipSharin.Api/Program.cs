@@ -287,6 +287,46 @@ app.MapPost("/api/admin/geofences", async (
     });
 }).RequireAuthorization(policy => policy.RequireRole("Admin"));
 
+app.MapPut("/api/admin/geofences/{geofenceId:long}", async (
+    long geofenceId,
+    UpdateGeofenceRequest req,
+    TelemetryQueryRepository repo,
+    CancellationToken ct) =>
+{
+    string zoneType = req.ZoneType.Trim().ToUpperInvariant();
+    if (zoneType is not ("LOAD_ZONE" or "DUMP_ZONE"))
+    {
+        return Results.BadRequest(new { error = "zoneType must be LOAD_ZONE or DUMP_ZONE." });
+    }
+
+    if (req.LatLngPoints is null || req.LatLngPoints.Length < 3)
+    {
+        return Results.BadRequest(new { error = "At least 3 [lat, lng] points are required." });
+    }
+
+    var ring = req.LatLngPoints
+        .Select(p => $"{p[1].ToString(System.Globalization.CultureInfo.InvariantCulture)} {p[0].ToString(System.Globalization.CultureInfo.InvariantCulture)}")
+        .ToList();
+
+    if (ring[0] != ring[^1])
+    {
+        ring.Add(ring[0]);
+    }
+
+    string wkt = $"POLYGON(({string.Join(", ", ring)}))";
+    bool updated = await repo.UpdateGeofenceAsync(geofenceId, req.Name.Trim(), zoneType, wkt, req.IsActive, ct);
+    return updated ? Results.Ok(new { geofenceId, updated = true }) : Results.NotFound();
+}).RequireAuthorization(policy => policy.RequireRole("Admin"));
+
+app.MapDelete("/api/admin/geofences/{geofenceId:long}", async (
+    long geofenceId,
+    TelemetryQueryRepository repo,
+    CancellationToken ct) =>
+{
+    bool deleted = await repo.DeleteGeofenceAsync(geofenceId, ct);
+    return deleted ? Results.Ok(new { geofenceId, deleted = true }) : Results.NotFound();
+}).RequireAuthorization(policy => policy.RequireRole("Admin"));
+
 app.MapHub<TelemetryHub>("/hubs/telemetry").RequireAuthorization();
 
 app.Run();
@@ -297,4 +337,11 @@ public sealed record CreateGeofenceRequest(
     string Name,
     string ZoneType, // "LOAD_ZONE" or "DUMP_ZONE"
     double[][] LatLngPoints // e.g. [[6.316, 100.025], [6.320, 100.025], [6.320, 100.030], [6.316, 100.030]]
+);
+
+public sealed record UpdateGeofenceRequest(
+    string Name,
+    string ZoneType,
+    double[][] LatLngPoints,
+    bool IsActive = true
 );

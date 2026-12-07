@@ -65,7 +65,7 @@ export class App implements OnInit, OnDestroy {
   readonly alertsDrawerOpen = signal(false);
   private nextToastId = 1;
 
-  // Geofence creation
+  // Geofence details
   readonly createGeofenceOpen = signal(false);
   readonly newGeofenceName = signal('');
   readonly newGeofenceType = signal<'LOAD_ZONE' | 'DUMP_ZONE'>('LOAD_ZONE');
@@ -75,6 +75,7 @@ export class App implements OnInit, OnDestroy {
   );
   readonly createGeofenceStatus = signal<string | null>(null);
   readonly creatingGeofence = signal(false);
+  readonly editingGeofenceId = signal<number | null>(null);
 
   private L: typeof LeafletNamespace | null = null;
   private map: LeafletNamespace.Map | null = null;
@@ -358,15 +359,22 @@ export class App implements OnInit, OnDestroy {
     this.creatingGeofence.set(true);
     this.createGeofenceStatus.set(null);
 
+    const editId = this.editingGeofenceId();
+    const url = editId
+      ? `http://localhost:5231/api/admin/geofences/${editId}`
+      : 'http://localhost:5231/api/admin/geofences';
+    const method = editId ? 'PUT' : 'POST';
+
     try {
-      const res = await fetch('http://localhost:5231/api/admin/geofences', {
-        method: 'POST',
+      const res = await fetch(url, {
+        method,
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({
           name,
           zoneType: this.newGeofenceType(),
-          latLngPoints: points
+          latLngPoints: points,
+          isActive: true
         })
       });
 
@@ -377,12 +385,62 @@ export class App implements OnInit, OnDestroy {
       }
 
       this.newGeofenceName.set('');
+      this.editingGeofenceId.set(null);
       this.createGeofenceOpen.set(false);
       this.refreshAll();
     } catch {
-      this.createGeofenceStatus.set('Network error calling /api/admin/geofences.');
+      this.createGeofenceStatus.set(`Network error calling ${url}.`);
     } finally {
       this.creatingGeofence.set(false);
+    }
+  }
+
+  openCreateGeofence(): void {
+    this.editingGeofenceId.set(null);
+    this.newGeofenceName.set('');
+    this.newGeofenceType.set('DUMP_ZONE');
+    this.newGeofenceCoordsText.set(
+      '2.9900, 101.3400\n2.9960, 101.3400\n2.9960, 101.3480\n2.9900, 101.3480'
+    );
+    this.createGeofenceStatus.set(null);
+    this.createGeofenceOpen.set(true);
+  }
+
+  startEditGeofence(zone: GeofenceItem): void {
+    this.editingGeofenceId.set(zone.geofenceId);
+    this.newGeofenceName.set(zone.name);
+    this.newGeofenceType.set(zone.zoneType === 'LOAD_ZONE' ? 'LOAD_ZONE' : 'DUMP_ZONE');
+
+    try {
+      const parsed = JSON.parse(zone.geoJsonGeometry);
+      const ring: [number, number][] = parsed?.coordinates?.[0] ?? [];
+      // GeoJSON ring is [lng, lat]; convert to "lat, lng" and drop duplicate closing vertex if present
+      const latLngLines = ring
+        .slice(0, ring.length > 1 && ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1] ? -1 : undefined)
+        .map(([lng, lat]) => `${lat}, ${lng}`);
+      this.newGeofenceCoordsText.set(latLngLines.join('\n'));
+    } catch {
+      this.newGeofenceCoordsText.set('');
+    }
+
+    this.createGeofenceStatus.set(null);
+    this.createGeofenceOpen.set(true);
+  }
+
+  async deleteGeofence(zone: GeofenceItem): Promise<void> {
+    this.createGeofenceStatus.set(null);
+    try {
+      const res = await fetch(`http://localhost:5231/api/admin/geofences/${zone.geofenceId}`, {
+        method: 'DELETE',
+        credentials: 'include'
+      });
+      if (!res.ok) {
+        this.createGeofenceStatus.set(`Delete failed (${res.status}).`);
+        return;
+      }
+      this.refreshAll();
+    } catch {
+      this.createGeofenceStatus.set('Network error deleting geofence.');
     }
   }
 

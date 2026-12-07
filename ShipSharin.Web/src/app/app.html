@@ -266,14 +266,14 @@
   @if (isAdmin() && createGeofenceOpen()) {
   <section class="geofence-modal" aria-label="Create Geofence">
     <div class="geofence-modal-header">
-      <strong>Create Geofence Zone</strong>
+      <strong>{{ editingGeofenceId() ? 'Edit Geofence Zone' : 'Create Geofence Zone' }}</strong>
       <button type="button" class="toast-close" (click)="toggleCreateGeofence()">×</button>
     </div>
 
     <label class="geofence-field">
       <span>Zone Name</span>
       <input type="text" [value]="newGeofenceName()" (input)="newGeofenceName.set($any($event.target).value)"
-        placeholder="e.g. DUMPING TEST KPERLIS" />
+        placeholder="e.g. PORT KLANG TEST DUMP" />
     </label>
 
     <label class="geofence-field">
@@ -299,6 +299,19 @@
       <button type="button" class="primary-btn" [disabled]="creatingGeofence()" (click)="submitNewGeofence()">
         {{ creatingGeofence() ? 'Saving...' : 'Save Geofence' }}
       </button>
+    </div>
+
+    <div class="geofence-existing-list">
+      <div class="geofence-existing-title">Existing Geofences</div>
+      @for (zone of geofences(); track zone.geofenceId) {
+      <div class="geofence-existing-row">
+        <span>{{ zone.name }} ({{ zone.zoneType }})</span>
+        <div class="geofence-row-actions">
+          <button type="button" class="secondary-btn" (click)="startEditGeofence(zone)">Edit</button>
+          <button type="button" class="secondary-btn" (click)="deleteGeofence(zone)">Delete</button>
+        </div>
+      </div>
+      }
     </div>
   </section>
   }

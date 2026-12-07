@@ -248,6 +248,52 @@ public sealed class TelemetryQueryRepository(string connectionString)
         return points;
     }
 
+    public async Task<bool> UpdateGeofenceAsync(
+        long geofenceId,
+        string name,
+        string zoneType,
+        string polygonWkt,
+        bool isActive,
+        CancellationToken ct)
+    {
+        await using var conn = new NpgsqlConnection(connectionString);
+        await conn.OpenAsync(ct);
+
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE geofences
+            SET name = @name,
+                zone_type = @zoneType,
+                is_active = @isActive,
+                boundary = ST_GeomFromText(@wkt, 4326)
+            WHERE geofence_id = @geofenceId;
+            """;
+        cmd.Parameters.AddWithValue("geofenceId", geofenceId);
+        cmd.Parameters.AddWithValue("name", name);
+        cmd.Parameters.AddWithValue("zoneType", zoneType);
+        cmd.Parameters.AddWithValue("isActive", isActive);
+        cmd.Parameters.AddWithValue("wkt", polygonWkt);
+
+        int rows = await cmd.ExecuteNonQueryAsync(ct);
+        return rows > 0;
+    }
+
+    public async Task<bool> DeleteGeofenceAsync(long geofenceId, CancellationToken ct)
+    {
+        await using var conn = new NpgsqlConnection(connectionString);
+        await conn.OpenAsync(ct);
+
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            DELETE FROM geofences
+            WHERE geofence_id = @geofenceId;
+            """;
+        cmd.Parameters.AddWithValue("geofenceId", geofenceId);
+
+        int rows = await cmd.ExecuteNonQueryAsync(ct);
+        return rows > 0;
+    }
+
     public async Task<IReadOnlyList<GeofenceDto>> GetActiveGeofencesAsync(CancellationToken ct)
     {
         await using var conn = new NpgsqlConnection(connectionString);
