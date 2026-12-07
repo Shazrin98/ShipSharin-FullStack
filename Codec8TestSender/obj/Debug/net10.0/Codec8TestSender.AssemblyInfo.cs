@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("Codec8TestSender")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+d4e008958efb0bb735bb2876f249b7724d999fa5")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0")]
 [assembly: System.Reflection.AssemblyProductAttribute("Codec8TestSender")]
 [assembly: System.Reflection.AssemblyTitleAttribute("Codec8TestSender")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

@@ -108,3 +108,12 @@ CREATE INDEX idx_telemetry_position_gist
 CREATE INDEX idx_telemetry_trip
     ON telemetry_logs (trip_id, recorded_at)
     WHERE trip_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS users (
+    user_id        BIGSERIAL PRIMARY KEY,
+    username       TEXT NOT NULL UNIQUE,
+    password_hash  TEXT NOT NULL,
+    role           TEXT NOT NULL CHECK (role IN ('Standard', 'Admin')),
+    is_active      BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
