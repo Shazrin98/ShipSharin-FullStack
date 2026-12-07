@@ -178,6 +178,68 @@ export class App implements OnInit, OnDestroy {
     this.mapInitialized = true;
   }
 
+  // Date-range filter inputs (YYYY-MM-DD from <input type="date">)
+  fromDateInput = '';
+  toDateInput = '';
+  readonly rangeError = signal<string | null>(null);
+
+  private buildFromIso(): string | undefined {
+    const val = this.fromDateInput.trim();
+    if (!val) return undefined;
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(val);
+    if (!match) return undefined;
+    const year = Number(match[1]);
+    if (year < 2000 || year > 2100) return undefined;
+    return `${val}T00:00:00.000Z`;
+  }
+
+  private buildToIso(): string | undefined {
+    const val = this.toDateInput.trim();
+    if (!val) return undefined;
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(val);
+    if (!match) return undefined;
+    const year = Number(match[1]);
+    if (year < 2000 || year > 2100) return undefined;
+    return `${val}T23:59:59.999Z`;
+  }
+
+  async applyDateRange(): Promise<void> {
+    this.rangeError.set(null);
+
+    if (this.fromDateInput && !this.buildFromIso()) {
+      this.rangeError.set('Enter a valid 4-digit From year (2000–2100).');
+      return;
+    }
+    if (this.toDateInput && !this.buildToIso()) {
+      this.rangeError.set('Enter a valid 4-digit To year (2000–2100).');
+      return;
+    }
+    if (this.fromDateInput && this.toDateInput && this.fromDateInput > this.toDateInput) {
+      this.rangeError.set('From date must be on or before To date.');
+      return;
+    }
+
+    this.selectedTripId.set(null);
+    await this.refreshAll();
+  }
+
+  async setTodayRange(): Promise<void> {
+    const today = new Date().toISOString().slice(0, 10);
+    this.fromDateInput = today;
+    this.toDateInput = today;
+    this.rangeError.set(null);
+    this.selectedTripId.set(null);
+    await this.refreshAll();
+  }
+
+  async clearDateRange(): Promise<void> {
+    this.fromDateInput = '';
+    this.toDateInput = '';
+    this.rangeError.set(null);
+    this.selectedTripId.set(null);
+    await this.refreshAll();
+  }
+
   async onSimFilterChange(mode: SimFilterMode): Promise<void> {
     if (!this.isAdmin()) return;
     this.simFilter.set(mode);
@@ -253,9 +315,12 @@ export class App implements OnInit, OnDestroy {
 
   private async loadTripsAndRoute(vesselId: number): Promise<void> {
     const effectiveFilter: SimFilterMode = this.isAdmin() ? this.simFilter() : 'all';
+    const fromIso = this.buildFromIso();
+    const toIso = this.buildToIso();
+
     const [tripsRes, routeList] = await Promise.all([
-      this.streamService.getTrips(vesselId, effectiveFilter),
-      this.streamService.getRoute(vesselId, effectiveFilter)
+      this.streamService.getTrips(vesselId, effectiveFilter, fromIso, toIso),
+      this.streamService.getRoute(vesselId, effectiveFilter, fromIso, toIso)
     ]);
     this.tripsSummary.set(tripsRes);
     this.routePoints.set(routeList);

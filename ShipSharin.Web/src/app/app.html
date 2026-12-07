@@ -1,196 +1,193 @@
 @if (!authChecked()) {
-  <div class="auth-loading">Checking session...</div>
+<div class="auth-loading">Checking session...</div>
 } @else if (!currentUser(); as user) {
-  <div class="login-shell">
-    <form class="login-card" (ngSubmit)="onLoginSubmit()">
-      <h1>ShipSharin Login</h1>
-      <p class="muted">Sign in to access vessel telemetry, geofences, and trips.</p>
+<div class="login-shell">
+  <form class="login-card" (ngSubmit)="onLoginSubmit()">
+    <h1>ShipSharin Login</h1>
+    <p class="muted">Sign in to access vessel telemetry, geofences, and trips.</p>
 
-      @if (loginError()) {
-        <div class="error-box">{{ loginError() }}</div>
-      }
-
-      <label class="field">
-        <span>Username</span>
-        <input
-          type="text"
-          name="username"
-          [(ngModel)]="loginUsername"
-          autocomplete="username"
-          required
-        />
-      </label>
-
-      <label class="field">
-        <span>Password</span>
-        <input
-          type="password"
-          name="password"
-          [(ngModel)]="loginPassword"
-          autocomplete="current-password"
-          required
-        />
-      </label>
-
-      <button type="submit" class="primary-btn" [disabled]="loggingIn()">
-        {{ loggingIn() ? 'Signing in...' : 'Sign In' }}
-      </button>
-    </form>
-  </div>
-} @else {
-  <div class="dashboard">
-    <header class="topbar">
-      <div>
-        <h1>ShipSharin Fleet &amp; Telemetry</h1>
-        <span class="sub">
-          SignalR: <strong>{{ hubState() }}</strong> | User: <strong>{{ currentUser()?.username }}</strong> ({{ currentUser()?.role }})
-        </span>
-      </div>
-
-      <div class="controls">
-        @if (isAdmin()) {
-          <label class="select-group">
-            <span>Data View</span>
-            <select
-              [value]="simFilter()"
-              (change)="onSimFilterChange($any($event.target).value)"
-            >
-              <option value="all">All Trips (Real + Sim)</option>
-              <option value="real">Real Only</option>
-              <option value="simulated">Simulated Only</option>
-            </select>
-          </label>
-        }
-
-        <label class="toggle">
-          <input
-            type="checkbox"
-            [checked]="showRoute()"
-            (change)="toggleRoute($any($event.target).checked)"
-          />
-          Show Route
-        </label>
-
-        <button type="button" (click)="refreshAll()" [disabled]="loading()">
-          {{ loading() ? 'Refreshing...' : 'Refresh' }}
-        </button>
-
-        <button type="button" class="secondary-btn" (click)="onLogout()">
-          Logout
-        </button>
-      </div>
-    </header>
-
-    @if (errorMsg()) {
-      <div class="error-banner">{{ errorMsg() }}</div>
+    @if (loginError()) {
+    <div class="error-box">{{ loginError() }}</div>
     }
 
-    <main class="main-grid">
-      <section class="map-panel">
-        <div id="shipsharin-map"></div>
-      </section>
+    <label class="field">
+      <span>Username</span>
+      <input type="text" name="username" [(ngModel)]="loginUsername" autocomplete="username" required />
+    </label>
 
-      <aside class="side-panel">
-        <div class="card">
-          <h2>Vessels</h2>
-          @for (v of vessels(); track v.vesselId) {
-            <button
-              type="button"
-              class="vessel-btn"
-              [class.active]="v.vesselId === selectedVesselId()"
-              (click)="selectVessel(v.vesselId)"
-            >
-              <div><strong>{{ v.vesselCode }}</strong> — {{ v.vesselName }}</div>
-              <small>{{ v.vesselType }} | IMEI {{ v.imei }}</small>
-            </button>
-          } @empty {
-            <p class="muted">No active vessels found.</p>
+    <label class="field">
+      <span>Password</span>
+      <input type="password" name="password" [(ngModel)]="loginPassword" autocomplete="current-password" required />
+    </label>
+
+    <button type="submit" class="primary-btn" [disabled]="loggingIn()">
+      {{ loggingIn() ? 'Signing in...' : 'Sign In' }}
+    </button>
+  </form>
+</div>
+} @else {
+<div class="dashboard">
+  <header class="topbar">
+    <div>
+      <h1>ShipSharin Fleet &amp; Telemetry</h1>
+      <span class="sub">
+        SignalR: <strong>{{ hubState() }}</strong> | User: <strong>{{ currentUser()?.username }}</strong> ({{
+        currentUser()?.role }})
+      </span>
+    </div>
+
+    <div class="controls">
+      @if (isAdmin()) {
+      <label class="select-group">
+        <span>Data View</span>
+        <select [value]="simFilter()" (change)="onSimFilterChange($any($event.target).value)">
+          <option value="all">All Trips (Real + Sim)</option>
+          <option value="real">Real Only</option>
+          <option value="simulated">Simulated Only</option>
+        </select>
+      </label>
+      }
+
+      <label class="date-group">
+        <span>From</span>
+        <input type="date" [(ngModel)]="fromDateInput" />
+      </label>
+
+      <label class="date-group">
+        <span>To</span>
+        <input type="date" [(ngModel)]="toDateInput" />
+      </label>
+
+      <button type="button" (click)="applyDateRange()" [disabled]="loading()">
+        Apply Range
+      </button>
+
+      <button type="button" class="secondary-btn" (click)="setTodayRange()" [disabled]="loading()">
+        Today
+      </button>
+
+      <button type="button" class="secondary-btn" (click)="clearDateRange()" [disabled]="loading()">
+        Clear Range
+      </button>
+
+      <label class="toggle">
+        <input type="checkbox" [checked]="showRoute()" (change)="toggleRoute($any($event.target).checked)" />
+        Show Route
+      </label>
+
+      <button type="button" (click)="refreshAll()" [disabled]="loading()">
+        {{ loading() ? 'Refreshing...' : 'Refresh' }}
+      </button>
+
+      <button type="button" class="secondary-btn" (click)="onLogout()">
+        Logout
+      </button>
+    </div>
+  </header>
+
+  @if (rangeError()) {
+  <div class="error-banner">{{ rangeError() }}</div>
+  }
+
+  @if (errorMsg()) {
+  <div class="error-banner">{{ errorMsg() }}</div>
+  }
+
+  <main class="main-grid">
+    <section class="map-panel">
+      <div id="shipsharin-map"></div>
+    </section>
+
+    <aside class="side-panel">
+      <div class="card">
+        <h2>Vessels</h2>
+        @for (v of vessels(); track v.vesselId) {
+        <button type="button" class="vessel-btn" [class.active]="v.vesselId === selectedVesselId()"
+          (click)="selectVessel(v.vesselId)">
+          <div><strong>{{ v.vesselCode }}</strong> — {{ v.vesselName }}</div>
+          <small>{{ v.vesselType }} | IMEI {{ v.imei }}</small>
+        </button>
+        } @empty {
+        <p class="muted">No active vessels found.</p>
+        }
+      </div>
+
+      @if (selectedVessel(); as active) {
+      <div class="card">
+        <div class="card-header-row">
+          <h2>Telemetry — {{ active.vesselCode }}</h2>
+          <span class="status-pill">{{ computeLoadDumpStatus(active) }}</span>
+        </div>
+
+        @if (active.latestTelemetry; as lt) {
+        <div class="primary-metrics">
+          <div><span>Speed</span><strong>{{ lt.speedKmh ?? 0 }} km/h</strong></div>
+          <div><span>Heading</span><strong>{{ lt.headingDeg ?? 0 }}°</strong></div>
+          <div><span>Draft</span><strong>{{ lt.draftMeters ?? '-' }} m</strong></div>
+          <div><span>Status</span><strong>{{ computeLoadDumpStatus(active) }}</strong></div>
+        </div>
+
+        <button type="button" class="drawer-toggle" (click)="toggleDiagnostics()">
+          {{ diagnosticsOpen() ? 'Hide Hardware Diagnostics ▲' : 'Hardware Diagnostics ▼' }}
+        </button>
+
+        @if (diagnosticsOpen()) {
+        <div class="diagnostics-drawer">
+          <div><span>AIN 1</span><strong>{{ lt.ain1Mv ?? '-' }} mV</strong></div>
+          <div><span>Ext Voltage</span><strong>{{ lt.extVoltageMv ?? '-' }} mV</strong></div>
+          <div><span>Battery</span><strong>{{ lt.batteryPct ?? '-' }}%</strong></div>
+          <div><span>GSM Signal</span><strong>{{ lt.gsmSignal ?? '-' }}</strong></div>
+          <div><span>Coordinates</span><strong>{{ lt.latitude | number:'1.5-5' }}, {{ lt.longitude | number:'1.5-5'
+              }}</strong></div>
+          <div><span>Last Fix</span><strong>{{ lt.recordedAt | date:'short' }}</strong></div>
+        </div>
+        }
+        } @else {
+        <p class="muted">No telemetry recorded yet.</p>
+        }
+      </div>
+      }
+
+      <div class="card">
+        <div class="card-header-row">
+          <h2>Trips &amp; Volume</h2>
+          @if (selectedTripId() !== null) {
+          <button type="button" class="link-btn" (click)="clearSelectedTrip()">
+            Clear Trip #{{ selectedTripId() }}
+          </button>
           }
         </div>
 
-        @if (selectedVessel(); as active) {
-          <div class="card">
-            <div class="card-header-row">
-              <h2>Telemetry — {{ active.vesselCode }}</h2>
-              <span class="status-pill">{{ computeLoadDumpStatus(active) }}</span>
-            </div>
-
-            @if (active.latestTelemetry; as lt) {
-              <div class="primary-metrics">
-                <div><span>Speed</span><strong>{{ lt.speedKmh ?? 0 }} km/h</strong></div>
-                <div><span>Heading</span><strong>{{ lt.headingDeg ?? 0 }}°</strong></div>
-                <div><span>Draft</span><strong>{{ lt.draftMeters ?? '-' }} m</strong></div>
-                <div><span>Status</span><strong>{{ computeLoadDumpStatus(active) }}</strong></div>
-              </div>
-
-              <button
-                type="button"
-                class="drawer-toggle"
-                (click)="toggleDiagnostics()"
-              >
-                {{ diagnosticsOpen() ? 'Hide Hardware Diagnostics ▲' : 'Hardware Diagnostics ▼' }}
-              </button>
-
-              @if (diagnosticsOpen()) {
-                <div class="diagnostics-drawer">
-                  <div><span>AIN 1</span><strong>{{ lt.ain1Mv ?? '-' }} mV</strong></div>
-                  <div><span>Ext Voltage</span><strong>{{ lt.extVoltageMv ?? '-' }} mV</strong></div>
-                  <div><span>Battery</span><strong>{{ lt.batteryPct ?? '-' }}%</strong></div>
-                  <div><span>GSM Signal</span><strong>{{ lt.gsmSignal ?? '-' }}</strong></div>
-                  <div><span>Coordinates</span><strong>{{ lt.latitude | number:'1.5-5' }}, {{ lt.longitude | number:'1.5-5' }}</strong></div>
-                  <div><span>Last Fix</span><strong>{{ lt.recordedAt | date:'short' }}</strong></div>
-                </div>
-              }
-            } @else {
-              <p class="muted">No telemetry recorded yet.</p>
-            }
-          </div>
-        }
-
-        <div class="card">
-          <div class="card-header-row">
-            <h2>Trips &amp; Volume</h2>
-            @if (selectedTripId() !== null) {
-              <button type="button" class="link-btn" (click)="clearSelectedTrip()">
-                Clear Trip #{{ selectedTripId() }}
-              </button>
-            }
-          </div>
-
-          <div class="summary-row">
-            <div><span>Total Trips</span><strong>{{ tripsSummary().totalTrips }}</strong></div>
-            <div><span>Est. Dump</span><strong>{{ tripsSummary().totalDumpM3 | number:'1.2-2' }} m³</strong></div>
-          </div>
-
-          <div class="trip-list">
-            @for (t of tripsSummary().trips; track t.tripId) {
-              <button
-                type="button"
-                class="trip-row-btn"
-                [class.selected-trip]="selectedTripId() === t.tripId"
-                (click)="selectTrip(t)"
-              >
-                <div class="trip-top">
-                  <div>
-                    <strong>Trip #{{ t.tripId }}</strong> ({{ t.status }})
-                    @if (isAdmin()) {
-                      @if (t.isSimulated) {
-                        <span class="badge sim-badge">SIM (Parent #{{ t.parentTripId }})</span>
-                      } @else {
-                        <span class="badge real-badge">REAL</span>
-                      }
-                    }
-                  </div>
-                  <span>{{ t.estimatedDumpM3 ?? 0 }} m³</span>
-                </div>
-                <small>Draft {{ t.startDraftM ?? '-' }}m → {{ t.endDraftM ?? '-' }}m</small>
-              </button>
-            } @empty {
-              <p class="muted">No trips in current filter.</p>
-            }
-          </div>
+        <div class="summary-row">
+          <div><span>Total Trips</span><strong>{{ tripsSummary().totalTrips }}</strong></div>
+          <div><span>Est. Dump</span><strong>{{ tripsSummary().totalDumpM3 | number:'1.2-2' }} m³</strong></div>
         </div>
-      </aside>
-    </main>
-  </div>
+
+        <div class="trip-list">
+          @for (t of tripsSummary().trips; track t.tripId) {
+          <button type="button" class="trip-row-btn" [class.selected-trip]="selectedTripId() === t.tripId"
+            (click)="selectTrip(t)">
+            <div class="trip-top">
+              <div>
+                <strong>Trip #{{ t.tripId }}</strong> ({{ t.status }})
+                @if (isAdmin()) {
+                @if (t.isSimulated) {
+                <span class="badge sim-badge">SIM (Parent #{{ t.parentTripId }})</span>
+                } @else {
+                <span class="badge real-badge">REAL</span>
+                }
+                }
+              </div>
+              <span>{{ t.estimatedDumpM3 ?? 0 }} m³</span>
+            </div>
+            <small>Draft {{ t.startDraftM ?? '-' }}m → {{ t.endDraftM ?? '-' }}m</small>
+          </button>
+          } @empty {
+          <p class="muted">No trips in current filter.</p>
+          }
+        </div>
+      </div>
+    </aside>
+  </main>
+</div>
 }

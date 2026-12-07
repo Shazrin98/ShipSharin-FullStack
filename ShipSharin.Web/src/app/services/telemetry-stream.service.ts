@@ -162,10 +162,21 @@ export class TelemetryStreamService {
     );
   }
 
-  async getTrips(vesselId?: number, simFilter: SimFilterMode = 'all'): Promise<TripsSummaryResponse> {
+  async getTrips(
+    vesselId?: number,
+    simFilter: SimFilterMode = 'all',
+    fromIso?: string,
+    toIso?: string
+  ): Promise<TripsSummaryResponse> {
     let params = new HttpParams().set('simFilter', simFilter);
     if (vesselId !== undefined) {
       params = params.set('vesselId', String(vesselId));
+    }
+    if (fromIso) {
+      params = params.set('from', fromIso);
+    }
+    if (toIso) {
+      params = params.set('to', toIso);
     }
     return firstValueFrom(
       this.http.get<TripsSummaryResponse>(`${this.apiBaseUrl}/api/trips`, {
@@ -175,8 +186,19 @@ export class TelemetryStreamService {
     );
   }
 
-  async getRoute(vesselId: number, simFilter: SimFilterMode = 'all'): Promise<RoutePoint[]> {
-    const params = new HttpParams().set('simFilter', simFilter);
+  async getRoute(
+    vesselId: number,
+    simFilter: SimFilterMode = 'all',
+    fromIso?: string,
+    toIso?: string
+  ): Promise<RoutePoint[]> {
+    let params = new HttpParams().set('simFilter', simFilter);
+    if (fromIso) {
+      params = params.set('from', fromIso);
+    }
+    if (toIso) {
+      params = params.set('to', toIso);
+    }
     return firstValueFrom(
       this.http.get<RoutePoint[]>(`${this.apiBaseUrl}/api/vessels/${vesselId}/route`, {
         params,
@@ -203,7 +225,7 @@ export class TelemetryStreamService {
 
     connection.onreconnected(() => {
       this.hubState.set('Connected');
-      connection.invoke('SubscribeAllVessels').catch(() => {});
+      connection.invoke('SubscribeAllVessels').catch(() => { });
     });
 
     connection.onclose(() => {

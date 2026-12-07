@@ -112,6 +112,23 @@
   padding: 0.35rem 0.5rem;
 }
 
+.date-group {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.8rem;
+  color: #cbd5e1;
+}
+
+.date-group input[type="date"] {
+  background: #0f172a;
+  color: #f8fafc;
+  border: 1px solid #475569;
+  border-radius: 6px;
+  padding: 0.3rem 0.45rem;
+  font-size: 0.78rem;
+}
+
 .toggle {
   display: flex;
   align-items: center;
