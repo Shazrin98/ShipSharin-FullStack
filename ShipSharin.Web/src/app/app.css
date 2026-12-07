@@ -309,6 +309,124 @@ small {
   font-size: 0.82rem;
 }
 
+.toast-stack {
+  position: fixed;
+  left: 1rem;
+  bottom: 1rem;
+  z-index: 1200;
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 0.6rem;
+  max-width: 370px;
+}
+
+.toast-card {
+  background: #0f172a;
+  border: 1px solid #64748b;
+  border-left: 5px solid #38bdf8;
+  border-radius: 10px;
+  padding: 0.75rem 0.85rem;
+  color: #f8fafc;
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.6);
+}
+
+.toast-card.toast-entered {
+  border-left-color: #22c55e;
+  background: #0b2417;
+}
+
+.toast-card.toast-exited {
+  border-left-color: #f59e0b;
+  background: #241908;
+}
+
+.toast-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  font-size: 0.88rem;
+}
+
+.toast-close {
+  background: transparent;
+  color: #cbd5e1;
+  padding: 0 0.25rem;
+  font-size: 1.05rem;
+  line-height: 1;
+}
+
+.toast-meta {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 0.35rem;
+  font-size: 0.76rem;
+  color: #cbd5e1;
+}
+
+.alert-history-panel {
+  position: fixed;
+  left: 1rem;
+  bottom: 6.5rem;
+  z-index: 1250;
+  width: 370px;
+  max-height: 340px;
+  display: flex;
+  flex-direction: column;
+  background: #0f172a;
+  border: 1px solid #475569;
+  border-radius: 10px;
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.65);
+  overflow: hidden;
+}
+
+.alert-history-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.65rem 0.85rem;
+  border-bottom: 1px solid #334155;
+  background: #1e293b;
+  font-size: 0.86rem;
+}
+
+.alert-history-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.alert-history-list {
+  overflow-y: auto;
+  padding: 0.6rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.alert-history-item {
+  background: #1e293b;
+  border: 1px solid #334155;
+  border-left: 4px solid #38bdf8;
+  border-radius: 8px;
+  padding: 0.55rem 0.7rem;
+}
+
+.alert-history-item.toast-entered {
+  border-left-color: #22c55e;
+}
+
+.alert-history-item.toast-exited {
+  border-left-color: #f59e0b;
+}
+
+.alert-history-empty {
+  padding: 1rem;
+  font-size: 0.82rem;
+  color: #94a3b8;
+  text-align: center;
+}
+
 .link-btn {
   background: transparent;
   color: #fbbf24;

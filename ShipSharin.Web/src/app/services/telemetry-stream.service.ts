@@ -95,6 +95,17 @@ export interface TelemetryPushEvent {
   isSimulated: boolean;
 }
 
+export interface GeofenceTransitionAlert {
+  vesselId: number;
+  vesselCode: string;
+  geofenceId: number;
+  geofenceName: string;
+  zoneType: string;
+  transition: 'ENTERED' | 'EXITED';
+  occurredAt: string;
+  isSimulated: boolean;
+}
+
 @Injectable({ providedIn: 'root' })
 export class TelemetryStreamService {
   private readonly http = inject(HttpClient);
@@ -105,6 +116,7 @@ export class TelemetryStreamService {
   readonly authChecked = signal<boolean>(false);
   readonly liveEvents = signal<TelemetryPushEvent | null>(null);
   readonly hubState = signal<'Disconnected' | 'Connecting' | 'Connected'>('Disconnected');
+  readonly geofenceAlerts = signal<GeofenceTransitionAlert | null>(null);
 
   async checkSession(): Promise<SessionUser | null> {
     try {
@@ -221,6 +233,10 @@ export class TelemetryStreamService {
 
     connection.on('TelemetryUpdated', (payload: TelemetryPushEvent) => {
       this.liveEvents.set(payload);
+    });
+
+    connection.on('GeofenceTransition', (alert: GeofenceTransitionAlert) => {
+      this.geofenceAlerts.set(alert);
     });
 
     connection.onreconnected(() => {

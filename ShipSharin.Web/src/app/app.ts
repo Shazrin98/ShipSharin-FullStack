@@ -12,6 +12,7 @@ import { FormsModule } from '@angular/forms';
 import type * as LeafletNamespace from 'leaflet';
 import {
   GeofenceItem,
+  GeofenceTransitionAlert,
   RoutePoint,
   SimFilterMode,
   TelemetryStreamService,
@@ -58,6 +59,12 @@ export class App implements OnInit, OnDestroy {
   readonly errorMsg = signal<string | null>(null);
   readonly hubState = this.streamService.hubState;
 
+  // Geofence notifications
+  readonly toasts = signal<(GeofenceTransitionAlert & { toastId: number })[]>([]);
+  readonly alertHistory = signal<(GeofenceTransitionAlert & { alertId: number })[]>([]);
+  readonly alertsDrawerOpen = signal(false);
+  private nextToastId = 1;
+
   private L: typeof LeafletNamespace | null = null;
   private map: LeafletNamespace.Map | null = null;
   private geofenceLayerGroup: LeafletNamespace.LayerGroup | null = null;
@@ -101,6 +108,21 @@ export class App implements OnInit, OnDestroy {
       if (this.selectedVesselId() === evt.vesselId) {
         this.loadTripsAndRoute(evt.vesselId);
       }
+    });
+    
+    effect(() => {
+      const alert = this.streamService.geofenceAlerts();
+      if (!alert || !this.currentUser()) return;
+
+      const toastId = this.nextToastId++;
+      const entry = { ...alert, alertId: toastId };
+
+      this.alertHistory.update((list) => [entry, ...list].slice(0, 50));
+      this.toasts.update((list) => [{ ...alert, toastId }, ...list].slice(0, 5));
+
+      setTimeout(() => {
+        this.dismissToast(toastId);
+      }, 6000);
     });
   }
 
@@ -254,6 +276,18 @@ export class App implements OnInit, OnDestroy {
 
   toggleDiagnostics(): void {
     this.diagnosticsOpen.update((open) => !open);
+  }
+
+  dismissToast(toastId: number): void {
+    this.toasts.update((list) => list.filter((t) => t.toastId !== toastId));
+  }
+
+  toggleAlertsDrawer(): void {
+    this.alertsDrawerOpen.update((open) => !open);
+  }
+
+  clearAlertHistory(): void {
+    this.alertHistory.set([]);
   }
 
   async selectVessel(vesselId: number): Promise<void> {

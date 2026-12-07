@@ -75,6 +75,10 @@
         Show Route
       </label>
 
+      <button type="button" class="secondary-btn" (click)="toggleAlertsDrawer()">
+        Alerts ({{ alertHistory().length }})
+      </button>
+
       <button type="button" (click)="refreshAll()" [disabled]="loading()">
         {{ loading() ? 'Refreshing...' : 'Refresh' }}
       </button>
@@ -189,5 +193,69 @@
       </div>
     </aside>
   </main>
+
+  <div class="toast-stack" aria-live="polite">
+    @for (toast of toasts(); track toast.toastId) {
+    <div class="toast-card" [class.toast-entered]="toast.transition === 'ENTERED'"
+      [class.toast-exited]="toast.transition === 'EXITED'">
+      <div class="toast-header">
+        <strong>
+          {{ toast.vesselCode }} {{ toast.transition === 'ENTERED' ? 'Entered' : 'Exited' }} {{ toast.geofenceName }}
+        </strong>
+        @if (isAdmin()) {
+        <span class="badge" [class.sim-badge]="toast.isSimulated" [class.real-badge]="!toast.isSimulated">
+          {{ toast.isSimulated ? 'SIM' : 'REAL' }}
+        </span>
+        }
+        <button type="button" class="toast-close" (click)="dismissToast(toast.toastId)">×</button>
+      </div>
+      <div class="toast-meta">
+        <span>{{ toast.zoneType }}</span>
+        <span>{{ toast.occurredAt | date:'shortTime' }}</span>
+      </div>
+    </div>
+    }
+  </div>
+
+  @if (alertsDrawerOpen()) {
+  <aside class="alert-history-panel" aria-label="Geofence Notification History">
+    <div class="alert-history-header">
+      <strong>Geofence Alerts History</strong>
+      <div class="alert-history-actions">
+        @if (alertHistory().length > 0) {
+        <button type="button" class="secondary-btn" (click)="clearAlertHistory()">Clear</button>
+        }
+        <button type="button" class="toast-close" (click)="toggleAlertsDrawer()">×</button>
+      </div>
+    </div>
+
+    @if (alertHistory().length === 0) {
+    <div class="alert-history-empty">No geofence enter/exit alerts yet.</div>
+    } @else {
+    <div class="alert-history-list">
+      @for (item of alertHistory(); track item.alertId) {
+      <div class="alert-history-item" [class.toast-entered]="item.transition === 'ENTERED'"
+        [class.toast-exited]="item.transition === 'EXITED'">
+        <div class="toast-header">
+          <strong>
+            {{ item.vesselCode }} {{ item.transition === 'ENTERED' ? 'Entered' : 'Exited' }} {{ item.geofenceName }}
+          </strong>
+          @if (isAdmin()) {
+          <span class="badge" [class.sim-badge]="item.isSimulated" [class.real-badge]="!item.isSimulated">
+            {{ item.isSimulated ? 'SIM' : 'REAL' }}
+          </span>
+          }
+        </div>
+        <div class="toast-meta">
+          <span>{{ item.zoneType }}</span>
+          <span>{{ item.occurredAt | date:'mediumTime' }}</span>
+        </div>
+      </div>
+      }
+    </div>
+    }
+  </aside>
+  }
+
 </div>
 }

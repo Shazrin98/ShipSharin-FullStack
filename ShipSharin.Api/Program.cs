@@ -46,6 +46,8 @@ builder.Services
 builder.Services.AddAuthorization();
 builder.Services.AddSignalR();
 
+builder.Services.AddSingleton<GeofenceTransitionTracker>();
+
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("ShipSharinClient", policy =>
@@ -196,10 +198,28 @@ app.MapGet("/api/trips", async (
 app.MapPost("/api/internal/telemetry-events", async (
     TelemetryPushDto payload,
     IHubContext<TelemetryHub> hubContext,
+    GeofenceTransitionTracker transitionTracker,
+    TelemetryQueryRepository repo,
     CancellationToken ct) =>
 {
     await hubContext.Clients.Group("all_vessels").SendAsync("TelemetryUpdated", payload, ct);
     await hubContext.Clients.Group($"vessel_{payload.VesselId}").SendAsync("TelemetryUpdated", payload, ct);
+
+    var zones = await repo.GetActiveGeofencesAsync(ct);
+    var activeZones = zones
+        .Select(z => new ActiveGeofenceZone(z.GeofenceId, z.Name, z.ZoneType, z.GeoJsonGeometry))
+        .ToList();
+
+    await transitionTracker.ProcessPointAsync(
+        payload.VesselId,
+        payload.VesselCode,
+        payload.RecordedAt,
+        payload.IsSimulated,
+        payload.Latitude,
+        payload.Longitude,
+        activeZones,
+        ct);
+
     return Results.Accepted();
 });
 
