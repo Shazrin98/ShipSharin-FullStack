@@ -1,3 +1,66 @@
+.auth-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100vh;
+  background: #0f172a;
+  color: #94a3b8;
+}
+
+.login-shell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100vh;
+  background: #0f172a;
+  padding: 1rem;
+}
+
+.login-card {
+  width: 100%;
+  max-width: 360px;
+  background: #1e293b;
+  border: 1px solid #334155;
+  border-radius: 10px;
+  padding: 1.5rem;
+  color: #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.login-card h1 {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  font-size: 0.85rem;
+}
+
+.field input {
+  padding: 0.55rem 0.7rem;
+  border-radius: 6px;
+  border: 1px solid #475569;
+  background: #0f172a;
+  color: #f8fafc;
+}
+
+.primary-btn {
+  padding: 0.6rem 1rem;
+}
+
+.error-box {
+  background: #7f1d1d;
+  color: #fecaca;
+  padding: 0.5rem 0.75rem;
+  border-radius: 6px;
+  font-size: 0.82rem;
+}
+
 .dashboard {
   display: flex;
   flex-direction: column;
@@ -13,6 +76,7 @@
   padding: 0.75rem 1.25rem;
   background: #1e293b;
   border-bottom: 1px solid #334155;
+  gap: 1rem;
 }
 
 .topbar h1 {
@@ -21,21 +85,38 @@
 }
 
 .sub {
-  font-size: 0.85rem;
+  font-size: 0.82rem;
   color: #94a3b8;
 }
 
 .controls {
   display: flex;
   align-items: center;
-  gap: 1rem;
+  gap: 0.85rem;
+  flex-wrap: wrap;
+}
+
+.select-group {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.82rem;
+  color: #cbd5e1;
+}
+
+.select-group select {
+  background: #0f172a;
+  color: #f8fafc;
+  border: 1px solid #475569;
+  border-radius: 6px;
+  padding: 0.35rem 0.5rem;
 }
 
 .toggle {
   display: flex;
   align-items: center;
   gap: 0.4rem;
-  font-size: 0.875rem;
+  font-size: 0.85rem;
 }
 
 button {
@@ -43,9 +124,13 @@ button {
   color: #fff;
   border: none;
   border-radius: 6px;
-  padding: 0.45rem 0.85rem;
+  padding: 0.45rem 0.8rem;
   cursor: pointer;
-  font-size: 0.875rem;
+  font-size: 0.85rem;
+}
+
+button.secondary-btn {
+  background: #334155;
 }
 
 button:disabled {
@@ -62,7 +147,7 @@ button:disabled {
 
 .main-grid {
   display: grid;
-  grid-template-columns: 1fr 380px;
+  grid-template-columns: 1fr 390px;
   flex: 1;
   min-height: 0;
 }
@@ -91,8 +176,24 @@ button:disabled {
 }
 
 .card h2 {
-  margin: 0 0 0.65rem;
+  margin: 0;
   font-size: 0.95rem;
+}
+
+.card-header-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 0.65rem;
+}
+
+.status-pill {
+  background: #1e3a8a;
+  color: #bfdbfe;
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 0.2rem 0.5rem;
+  border-radius: 999px;
 }
 
 .vessel-btn {
@@ -110,26 +211,50 @@ button:disabled {
   background: #172554;
 }
 
-.metrics {
+.primary-metrics {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 0.5rem;
-  font-size: 0.82rem;
+  gap: 0.55rem;
+  font-size: 0.85rem;
+  margin-bottom: 0.65rem;
 }
 
-.metrics div,
+.primary-metrics div,
+.diagnostics-drawer div,
 .summary-row div {
   display: flex;
   flex-direction: column;
   gap: 0.15rem;
 }
 
-.metrics span,
+.primary-metrics span,
+.diagnostics-drawer span,
 .summary-row span,
 .muted,
 small {
   color: #94a3b8;
   font-size: 0.75rem;
+}
+
+.drawer-toggle {
+  width: 100%;
+  background: #1e293b;
+  border: 1px solid #334155;
+  color: #cbd5e1;
+  font-size: 0.8rem;
+  padding: 0.4rem 0.6rem;
+}
+
+.diagnostics-drawer {
+  margin-top: 0.55rem;
+  padding: 0.6rem;
+  background: #1e293b;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.5rem;
+  font-size: 0.8rem;
 }
 
 .summary-row {
@@ -143,21 +268,55 @@ small {
 .trip-list {
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
-  font-size: 0.8rem;
+  gap: 0.45rem;
 }
 
-.trip-row {
-  padding: 0.45rem;
+.trip-row-btn {
+  width: 100%;
+  text-align: left;
   background: #1e293b;
-  border-radius: 6px;
+  border: 1px solid #334155;
+  color: #e2e8f0;
+  padding: 0.5rem 0.6rem;
+}
+
+.trip-row-btn.selected-trip {
+  border-color: #f59e0b;
+  background: #451a03;
+}
+
+.trip-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.82rem;
+}
+
+.link-btn {
+  background: transparent;
+  color: #fbbf24;
+  padding: 0.15rem 0.35rem;
+  font-size: 0.75rem;
 }
 
 .badge {
-  background: #854d0e;
-  color: #fef08a;
   padding: 0.1rem 0.35rem;
   border-radius: 4px;
-  font-size: 0.7rem;
+  font-size: 0.68rem;
   margin-left: 0.35rem;
+}
+
+.sim-badge {
+  background: #854d0e;
+  color: #fef08a;
+}
+
+.real-badge {
+  background: #14532d;
+  color: #bbf7d0;
+}
+
+:host ::ng-deep .vessel-heading-icon {
+  background: transparent;
+  border: none;
 }

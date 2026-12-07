@@ -3,6 +3,15 @@ import { HttpClient, HttpParams } from '@angular/common/http';
 import * as signalR from '@microsoft/signalr';
 import { firstValueFrom } from 'rxjs';
 
+export type UserRole = 'Standard' | 'Admin';
+export type SimFilterMode = 'all' | 'real' | 'simulated';
+
+export interface SessionUser {
+  userId: number;
+  username: string;
+  role: UserRole;
+}
+
 export interface LatestTelemetry {
   logId: number;
   recordedAt: string;
@@ -92,36 +101,87 @@ export class TelemetryStreamService {
   private readonly apiBaseUrl = 'http://localhost:5231';
   private hubConnection: signalR.HubConnection | null = null;
 
+  readonly currentUser = signal<SessionUser | null>(null);
+  readonly authChecked = signal<boolean>(false);
   readonly liveEvents = signal<TelemetryPushEvent | null>(null);
   readonly hubState = signal<'Disconnected' | 'Connecting' | 'Connected'>('Disconnected');
 
-  async getVessels(includeSimulated = false): Promise<VesselStatus[]> {
-    const params = new HttpParams().set('includeSimulated', String(includeSimulated));
+  async checkSession(): Promise<SessionUser | null> {
+    try {
+      const user = await firstValueFrom(
+        this.http.get<SessionUser>(`${this.apiBaseUrl}/api/auth/me`, { withCredentials: true })
+      );
+      this.currentUser.set(user);
+      return user;
+    } catch {
+      this.currentUser.set(null);
+      return null;
+    } finally {
+      this.authChecked.set(true);
+    }
+  }
+
+  async login(username: string, password: string): Promise<SessionUser> {
+    const user = await firstValueFrom(
+      this.http.post<SessionUser>(
+        `${this.apiBaseUrl}/api/auth/login`,
+        { username, password },
+        { withCredentials: true }
+      )
+    );
+    this.currentUser.set(user);
+    return user;
+  }
+
+  async logout(): Promise<void> {
+    await this.disconnectHub();
+    try {
+      await firstValueFrom(
+        this.http.post(`${this.apiBaseUrl}/api/auth/logout`, {}, { withCredentials: true })
+      );
+    } finally {
+      this.currentUser.set(null);
+    }
+  }
+
+  async getVessels(simFilter: SimFilterMode = 'all'): Promise<VesselStatus[]> {
+    const params = new HttpParams().set('simFilter', simFilter);
     return firstValueFrom(
-      this.http.get<VesselStatus[]>(`${this.apiBaseUrl}/api/vessels`, { params })
+      this.http.get<VesselStatus[]>(`${this.apiBaseUrl}/api/vessels`, {
+        params,
+        withCredentials: true
+      })
     );
   }
 
   async getGeofences(): Promise<GeofenceItem[]> {
     return firstValueFrom(
-      this.http.get<GeofenceItem[]>(`${this.apiBaseUrl}/api/geofences`)
+      this.http.get<GeofenceItem[]>(`${this.apiBaseUrl}/api/geofences`, {
+        withCredentials: true
+      })
     );
   }
 
-  async getTrips(vesselId?: number, includeSimulated = false): Promise<TripsSummaryResponse> {
-    let params = new HttpParams().set('includeSimulated', String(includeSimulated));
+  async getTrips(vesselId?: number, simFilter: SimFilterMode = 'all'): Promise<TripsSummaryResponse> {
+    let params = new HttpParams().set('simFilter', simFilter);
     if (vesselId !== undefined) {
       params = params.set('vesselId', String(vesselId));
     }
     return firstValueFrom(
-      this.http.get<TripsSummaryResponse>(`${this.apiBaseUrl}/api/trips`, { params })
+      this.http.get<TripsSummaryResponse>(`${this.apiBaseUrl}/api/trips`, {
+        params,
+        withCredentials: true
+      })
     );
   }
 
-  async getRoute(vesselId: number, includeSimulated = false): Promise<RoutePoint[]> {
-    const params = new HttpParams().set('includeSimulated', String(includeSimulated));
+  async getRoute(vesselId: number, simFilter: SimFilterMode = 'all'): Promise<RoutePoint[]> {
+    const params = new HttpParams().set('simFilter', simFilter);
     return firstValueFrom(
-      this.http.get<RoutePoint[]>(`${this.apiBaseUrl}/api/vessels/${vesselId}/route`, { params })
+      this.http.get<RoutePoint[]>(`${this.apiBaseUrl}/api/vessels/${vesselId}/route`, {
+        params,
+        withCredentials: true
+      })
     );
   }
 
@@ -133,7 +193,7 @@ export class TelemetryStreamService {
 
     this.hubState.set('Connecting');
     const connection = new signalR.HubConnectionBuilder()
-      .withUrl(`${this.apiBaseUrl}/hubs/telemetry`)
+      .withUrl(`${this.apiBaseUrl}/hubs/telemetry`, { withCredentials: true })
       .withAutomaticReconnect()
       .build();
 

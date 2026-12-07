@@ -1,17 +1,21 @@
 import {
-  AfterViewInit,
   Component,
   OnDestroy,
+  OnInit,
+  computed,
   effect,
   inject,
   signal
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { FormsModule } from '@angular/forms';
 import type * as LeafletNamespace from 'leaflet';
 import {
   GeofenceItem,
   RoutePoint,
+  SimFilterMode,
   TelemetryStreamService,
+  TripItem,
   TripsSummaryResponse,
   VesselStatus
 } from './services/telemetry-stream.service';
@@ -19,13 +23,24 @@ import {
 @Component({
   selector: 'app-root',
   standalone: true,
-  imports: [CommonModule],
+  imports: [CommonModule, FormsModule],
   templateUrl: './app.html',
   styleUrl: './app.css'
 })
-export class App implements AfterViewInit, OnDestroy {
+export class App implements OnInit, OnDestroy {
   private readonly streamService = inject(TelemetryStreamService);
 
+  // Auth state
+  readonly currentUser = this.streamService.currentUser;
+  readonly authChecked = this.streamService.authChecked;
+  readonly isAdmin = computed(() => this.currentUser()?.role === 'Admin');
+
+  loginUsername = '';
+  loginPassword = '';
+  readonly loggingIn = signal<boolean>(false);
+  readonly loginError = signal<string | null>(null);
+
+  // Dashboard state
   readonly vessels = signal<VesselStatus[]>([]);
   readonly geofences = signal<GeofenceItem[]>([]);
   readonly tripsSummary = signal<TripsSummaryResponse>({
@@ -35,8 +50,10 @@ export class App implements AfterViewInit, OnDestroy {
   });
   readonly routePoints = signal<RoutePoint[]>([]);
   readonly selectedVesselId = signal<number | null>(null);
-  readonly includeSimulated = signal<boolean>(false);
+  readonly selectedTripId = signal<number | null>(null);
+  readonly simFilter = signal<SimFilterMode>('all');
   readonly showRoute = signal<boolean>(true);
+  readonly diagnosticsOpen = signal<boolean>(false);
   readonly loading = signal<boolean>(false);
   readonly errorMsg = signal<string | null>(null);
   readonly hubState = this.streamService.hubState;
@@ -45,17 +62,20 @@ export class App implements AfterViewInit, OnDestroy {
   private map: LeafletNamespace.Map | null = null;
   private geofenceLayerGroup: LeafletNamespace.LayerGroup | null = null;
   private routeLayerGroup: LeafletNamespace.LayerGroup | null = null;
-  private vesselMarkers = new Map<number, LeafletNamespace.CircleMarker>();
+  private vesselMarkers = new Map<number, LeafletNamespace.Marker>();
+  private mapInitialized = false;
 
   constructor() {
     effect(() => {
       const evt = this.streamService.liveEvents();
-      if (!evt) return;
+      if (!evt || !this.currentUser()) return;
 
       this.vessels.update((list) =>
         list.map((v) => {
           if (v.vesselId !== evt.vesselId) return v;
-          if (!this.includeSimulated() && evt.isSimulated) return v;
+          if (this.isAdmin() && this.simFilter() === 'real' && evt.isSimulated) return v;
+          if (this.isAdmin() && this.simFilter() === 'simulated' && !evt.isSimulated) return v;
+
           return {
             ...v,
             latestTelemetry: {
@@ -84,13 +104,67 @@ export class App implements AfterViewInit, OnDestroy {
     });
   }
 
-  async ngAfterViewInit(): Promise<void> {
-    if (typeof window === 'undefined') return;
+  async ngOnInit(): Promise<void> {
+    const user = await this.streamService.checkSession();
+    if (user) {
+      await this.startAuthenticatedWorkspace();
+    }
+  }
+
+  async ngOnDestroy(): Promise<void> {
+    await this.streamService.disconnectHub();
+    this.map?.remove();
+  }
+
+  async onLoginSubmit(): Promise<void> {
+    if (!this.loginUsername.trim() || !this.loginPassword) {
+      this.loginError.set('Please enter your username and password.');
+      return;
+    }
+
+    this.loggingIn.set(true);
+    this.loginError.set(null);
+
+    try {
+      await this.streamService.login(this.loginUsername.trim(), this.loginPassword);
+      this.loginPassword = '';
+      this.simFilter.set('all');
+      this.selectedTripId.set(null);
+      await this.startAuthenticatedWorkspace();
+    } catch {
+      this.loginError.set('Invalid username or password.');
+    } finally {
+      this.loggingIn.set(false);
+    }
+  }
+
+  async onLogout(): Promise<void> {
+    this.map?.remove();
+    this.map = null;
+    this.mapInitialized = false;
+    this.vesselMarkers.clear();
+    this.selectedTripId.set(null);
+    await this.streamService.logout();
+  }
+
+  private async startAuthenticatedWorkspace(): Promise<void> {
+    setTimeout(async () => {
+      await this.ensureMapInitialized();
+      await this.streamService.connectHub();
+      await this.refreshAll();
+    }, 0);
+  }
+
+  private async ensureMapInitialized(): Promise<void> {
+    if (typeof window === 'undefined' || this.mapInitialized) return;
+
+    const container = document.getElementById('shipsharin-map');
+    if (!container) return;
 
     const leafletModule = await import('leaflet');
     this.L = leafletModule.default ?? leafletModule;
 
-    this.map = this.L.map('shipsharin-map', {
+    this.map = this.L.map(container, {
       center: [2.97, 101.27],
       zoom: 12
     });
@@ -101,30 +175,45 @@ export class App implements AfterViewInit, OnDestroy {
 
     this.geofenceLayerGroup = this.L.layerGroup().addTo(this.map);
     this.routeLayerGroup = this.L.layerGroup().addTo(this.map);
+    this.mapInitialized = true;
+  }
 
-    await this.streamService.connectHub();
+  async onSimFilterChange(mode: SimFilterMode): Promise<void> {
+    if (!this.isAdmin()) return;
+    this.simFilter.set(mode);
+    this.selectedTripId.set(null);
     await this.refreshAll();
   }
 
-  async ngOnDestroy(): Promise<void> {
-    await this.streamService.disconnectHub();
-    this.map?.remove();
-  }
-
-  async toggleSimulated(checked: boolean): Promise<void> {
-    this.includeSimulated.set(checked);
-    await this.refreshAll();
-  }
-
-  async toggleRoute(checked: boolean): Promise<void> {
+  toggleRoute(checked: boolean): void {
     this.showRoute.set(checked);
     this.refreshMapOverlays();
   }
 
+  toggleDiagnostics(): void {
+    this.diagnosticsOpen.update((open) => !open);
+  }
+
   async selectVessel(vesselId: number): Promise<void> {
     this.selectedVesselId.set(vesselId);
+    this.selectedTripId.set(null);
     await this.loadTripsAndRoute(vesselId);
     this.centerOnSelectedVessel();
+  }
+
+  selectTrip(trip: TripItem): void {
+    if (this.selectedTripId() === trip.tripId) {
+      this.selectedTripId.set(null);
+    } else {
+      this.selectedTripId.set(trip.tripId);
+    }
+    this.refreshMapOverlays();
+    this.zoomToSelectedTripIfPossible();
+  }
+
+  clearSelectedTrip(): void {
+    this.selectedTripId.set(null);
+    this.refreshMapOverlays();
   }
 
   async refreshAll(): Promise<void> {
@@ -132,9 +221,9 @@ export class App implements AfterViewInit, OnDestroy {
     this.errorMsg.set(null);
 
     try {
-      const sim = this.includeSimulated();
+      const effectiveFilter: SimFilterMode = this.isAdmin() ? this.simFilter() : 'all';
       const [vesselList, zoneList] = await Promise.all([
-        this.streamService.getVessels(sim),
+        this.streamService.getVessels(effectiveFilter),
         this.streamService.getGeofences()
       ]);
 
@@ -163,14 +252,59 @@ export class App implements AfterViewInit, OnDestroy {
   }
 
   private async loadTripsAndRoute(vesselId: number): Promise<void> {
-    const sim = this.includeSimulated();
+    const effectiveFilter: SimFilterMode = this.isAdmin() ? this.simFilter() : 'all';
     const [tripsRes, routeList] = await Promise.all([
-      this.streamService.getTrips(vesselId, sim),
-      this.streamService.getRoute(vesselId, sim)
+      this.streamService.getTrips(vesselId, effectiveFilter),
+      this.streamService.getRoute(vesselId, effectiveFilter)
     ]);
     this.tripsSummary.set(tripsRes);
     this.routePoints.set(routeList);
     this.refreshMapOverlays();
+  }
+
+  computeLoadDumpStatus(vessel: VesselStatus): string {
+    const lt = vessel.latestTelemetry;
+    if (!lt || lt.draftMeters === null) return 'UNKNOWN';
+
+    const draft = lt.draftMeters;
+    const empty = vessel.draftEmptyM;
+    const full = vessel.draftFullM;
+    const span = Math.max(0.2, full - empty);
+
+    const pts = this.routePoints();
+    let draftDropping = false;
+    if (pts.length >= 2) {
+      const prev = pts[pts.length - 2].draftMeters;
+      if (prev !== null && prev - draft >= 0.1) {
+        draftDropping = true;
+      }
+    }
+
+    if (draftDropping && draft < full - span * 0.25) {
+      return 'DUMPING';
+    }
+    if (draft >= empty + span * 0.65) {
+      return 'LOADED';
+    }
+    if (draft <= empty + 0.35) {
+      return 'EMPTY';
+    }
+    return 'TRANSIT';
+  }
+
+  private createHeadingDivIcon(headingDeg: number | null): LeafletNamespace.DivIcon | null {
+    if (!this.L) return null;
+    const angle = headingDeg ?? 0;
+    return this.L.divIcon({
+      className: 'vessel-heading-icon',
+      html: `<div style="transform: rotate(${angle}deg); width: 28px; height: 28px; display: flex; align-items: center; justify-content: center;">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+          <polygon points="12,2 20,21 12,16.5 4,21" fill="#22c55e" stroke="#ffffff" stroke-width="2"/>
+        </svg>
+      </div>`,
+      iconSize: [28, 28],
+      iconAnchor: [14, 14]
+    });
   }
 
   private refreshMapOverlays(): void {
@@ -195,35 +329,55 @@ export class App implements AfterViewInit, OnDestroy {
     }
 
     this.routeLayerGroup.clearLayers();
-    if (this.showRoute() && this.routePoints().length > 1) {
-      const latLngs = this.routePoints().map(
-        (p) => [p.latitude, p.longitude] as [number, number]
-      );
-      this.L.polyline(latLngs, {
-        color: '#2563eb',
-        weight: 3,
-        opacity: 0.85
-      }).addTo(this.routeLayerGroup);
+    const activeTripId = this.selectedTripId();
+    const allPts = this.routePoints();
+
+    if (this.showRoute() && allPts.length > 1) {
+      if (activeTripId !== null) {
+        // Dim full route, highlight selected trip's path
+        const fullCoords = allPts.map((p) => [p.latitude, p.longitude] as [number, number]);
+        this.L.polyline(fullCoords, {
+          color: '#64748b',
+          weight: 2,
+          opacity: 0.45,
+          dashArray: '4 4'
+        }).addTo(this.routeLayerGroup);
+
+        const tripPts = allPts.filter((p) => p.tripId === activeTripId);
+        if (tripPts.length > 1) {
+          const tripCoords = tripPts.map((p) => [p.latitude, p.longitude] as [number, number]);
+          this.L.polyline(tripCoords, {
+            color: '#f59e0b',
+            weight: 5,
+            opacity: 0.95
+          })
+            .bindPopup(`Highlighted Trip #${activeTripId}`)
+            .addTo(this.routeLayerGroup);
+        }
+      } else {
+        const coords = allPts.map((p) => [p.latitude, p.longitude] as [number, number]);
+        this.L.polyline(coords, {
+          color: '#2563eb',
+          weight: 3,
+          opacity: 0.85
+        }).addTo(this.routeLayerGroup);
+      }
     }
 
     for (const v of this.vessels()) {
       const lt = v.latestTelemetry;
       if (!lt) continue;
 
-      const existing = this.vesselMarkers.get(v.vesselId);
       const latLng: [number, number] = [lt.latitude, lt.longitude];
-      const popupText = `<strong>${v.vesselCode}</strong> (${v.vesselName})<br/>Draft: ${lt.draftMeters ?? 'N/A'} m | Speed: ${lt.speedKmh ?? 0} km/h`;
+      const icon = this.createHeadingDivIcon(lt.headingDeg);
+      const popupText = `<strong>${v.vesselCode}</strong> (${v.vesselName})<br/>Draft: ${lt.draftMeters ?? 'N/A'} m | Speed: ${lt.speedKmh ?? 0} km/h | Heading: ${lt.headingDeg ?? 0}°`;
 
+      const existing = this.vesselMarkers.get(v.vesselId);
       if (existing) {
         existing.setLatLng(latLng).setPopupContent(popupText);
-      } else {
-        const marker = this.L.circleMarker(latLng, {
-          radius: 8,
-          color: '#ffffff',
-          weight: 2,
-          fillColor: '#16a34a',
-          fillOpacity: 0.95
-        })
+        if (icon) existing.setIcon(icon);
+      } else if (icon) {
+        const marker = this.L.marker(latLng, { icon })
           .bindPopup(popupText)
           .addTo(this.map);
         marker.on('click', () => this.selectVessel(v.vesselId));
@@ -232,8 +386,17 @@ export class App implements AfterViewInit, OnDestroy {
     }
   }
 
+  private zoomToSelectedTripIfPossible(): void {
+    if (!this.map || this.selectedTripId() === null) return;
+    const tripPts = this.routePoints().filter((p) => p.tripId === this.selectedTripId());
+    if (tripPts.length > 0) {
+      const first = tripPts[0];
+      this.map.setView([first.latitude, first.longitude], this.map.getZoom(), { animate: true });
+    }
+  }
+
   private centerOnSelectedVessel(): void {
-    if (!this.map) return;
+    if (!this.map || this.selectedTripId() !== null) return;
     const active = this.vessels().find((v) => v.vesselId === this.selectedVesselId());
     if (active?.latestTelemetry) {
       this.map.setView(
