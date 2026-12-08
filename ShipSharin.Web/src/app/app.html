@@ -17,7 +17,14 @@
 
     <label class="field">
       <span>Password</span>
-      <input type="password" name="password" [(ngModel)]="loginPassword" autocomplete="current-password" required />
+      <div class="password-input-row">
+        <input [type]="showPassword ? 'text' : 'password'" name="password" [(ngModel)]="loginPassword"
+          autocomplete="current-password" required />
+        <button type="button" class="password-toggle-btn" (click)="showPassword = !showPassword"
+          [attr.aria-label]="showPassword ? 'Hide password' : 'Show password'" [attr.aria-pressed]="showPassword">
+          {{ showPassword ? 'Hide' : 'Show' }}
+        </button>
+      </div>
     </label>
 
     <button type="submit" class="primary-btn" [disabled]="loggingIn()">

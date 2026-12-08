@@ -48,6 +48,21 @@
   background: #0f172a;
   color: #f8fafc;
 }
+.password-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.password-input-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.password-toggle-btn {
+  white-space: nowrap;
+  cursor: pointer;
+}
 
 .primary-btn {
   padding: 0.6rem 1rem;

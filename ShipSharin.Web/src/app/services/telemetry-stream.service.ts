@@ -2,6 +2,8 @@ import { Injectable, inject, signal } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import * as signalR from '@microsoft/signalr';
 import { firstValueFrom } from 'rxjs';
+import { environment } from '../../environments/environment.dev';
+// import { environment } from '../../environments/environment.prod'; // Uncomment this line and comment the dev import above when deploying to production
 
 export type UserRole = 'Standard' | 'Admin';
 export type SimFilterMode = 'all' | 'real' | 'simulated';
@@ -109,7 +111,7 @@ export interface GeofenceTransitionAlert {
 @Injectable({ providedIn: 'root' })
 export class TelemetryStreamService {
   private readonly http = inject(HttpClient);
-  private readonly apiBaseUrl = 'http://localhost:5231';
+  private readonly apiBaseUrl = environment.apiBaseUrl; // Use the environment variable for the API base URL
   private hubConnection: signalR.HubConnection | null = null;
 
   readonly currentUser = signal<SessionUser | null>(null);

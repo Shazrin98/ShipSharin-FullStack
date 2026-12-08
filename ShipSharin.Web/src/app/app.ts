@@ -40,6 +40,7 @@ export class App implements OnInit, OnDestroy {
 
   loginUsername = '';
   loginPassword = '';
+  showPassword = false;
   readonly loggingIn = signal<boolean>(false);
   readonly loginError = signal<string | null>(null);
 
