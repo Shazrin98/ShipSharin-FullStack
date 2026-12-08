@@ -61,6 +61,16 @@ export class App implements OnInit, OnDestroy {
   readonly errorMsg = signal<string | null>(null);
   readonly hubState = this.streamService.hubState;
 
+  // Admin-controlled account management
+  readonly usersPanelOpen = signal(false);
+  readonly usersList = signal<{ userId: number; username: string; role: string; isActive: boolean }[]>([]);
+  readonly newUsername = signal('');
+  readonly newUserPassword = signal('');
+  readonly passwordTargetUserId = signal<number | null>(null);
+  readonly newPasswordValue = signal('');
+  readonly usersMessage = signal<string | null>(null);
+  readonly usersBusy = signal(false);
+
   // Geofence notifications
   readonly toasts = signal<(GeofenceTransitionAlert & { toastId: number })[]>([]);
   readonly alertHistory = signal<(GeofenceTransitionAlert & { alertId: number })[]>([]);
@@ -243,6 +253,119 @@ export class App implements OnInit, OnDestroy {
     this.geofenceLayerGroup = this.L.layerGroup().addTo(this.map);
     this.routeLayerGroup = this.L.layerGroup().addTo(this.map);
     this.mapInitialized = true;
+  }
+
+  toggleUsersPanel(): void {
+    this.usersMessage.set(null);
+    const next = !this.usersPanelOpen();
+    this.usersPanelOpen.set(next);
+    if (next) {
+      void this.loadUsers();
+    }
+  }
+
+  async loadUsers(): Promise<void> {
+    try {
+      const res = await fetch(`${environment.apiBaseUrl}/api/admin/users`, {
+        credentials: 'include'
+      });
+      if (res.ok) {
+        const list = await res.json();
+        this.usersList.set(list);
+        if (!this.passwordTargetUserId() && list.length > 0) {
+          this.passwordTargetUserId.set(list[0].userId);
+        }
+      }
+    } catch {
+      this.usersMessage.set('Failed to load accounts.');
+    }
+  }
+
+  async createStandardUser(): Promise<void> {
+    const username = this.newUsername().trim();
+    const password = this.newUserPassword();
+    if (!username || !password) {
+      this.usersMessage.set('Enter both username and password.');
+      return;
+    }
+
+    this.usersBusy.set(true);
+    this.usersMessage.set(null);
+    try {
+      const res = await fetch(`${environment.apiBaseUrl}/api/admin/users`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ username, password })
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        this.usersMessage.set(body.error ?? `Create failed (${res.status}).`);
+        return;
+      }
+      this.newUsername.set('');
+      this.newUserPassword.set('');
+      this.usersMessage.set(`Created Standard account "${username}".`);
+      await this.loadUsers();
+    } catch {
+      this.usersMessage.set('Network error creating account.');
+    } finally {
+      this.usersBusy.set(false);
+    }
+  }
+
+  async submitPasswordChange(): Promise<void> {
+    const userId = this.passwordTargetUserId();
+    const newPassword = this.newPasswordValue();
+    if (!userId || !newPassword) {
+      this.usersMessage.set('Select an account and enter a new password.');
+      return;
+    }
+
+    this.usersBusy.set(true);
+    this.usersMessage.set(null);
+    try {
+      const res = await fetch(`${environment.apiBaseUrl}/api/admin/users/${userId}/password`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ newPassword })
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        this.usersMessage.set(body.error ?? `Password update failed (${res.status}).`);
+        return;
+      }
+      this.newPasswordValue.set('');
+      this.usersMessage.set('Password updated.');
+    } catch {
+      this.usersMessage.set('Network error updating password.');
+    } finally {
+      this.usersBusy.set(false);
+    }
+  }
+
+  async deleteStandardUser(user: { userId: number; username: string; role: string }): Promise<void> {
+    if (user.role !== 'Standard') return;
+    this.usersBusy.set(true);
+    this.usersMessage.set(null);
+    try {
+      const res = await fetch(`${environment.apiBaseUrl}/api/admin/users/${user.userId}`, {
+        method: 'DELETE',
+        credentials: 'include'
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        this.usersMessage.set(body.error ?? `Delete failed (${res.status}).`);
+        return;
+      }
+      this.usersMessage.set(`Deleted Standard account "${user.username}".`);
+      await this.loadUsers();
+    } catch {
+      this.usersMessage.set('Network error deleting account.');
+    } finally {
+      this.usersBusy.set(false);
+    }
   }
 
   // Date-range filter inputs (YYYY-MM-DD from <input type="date">)

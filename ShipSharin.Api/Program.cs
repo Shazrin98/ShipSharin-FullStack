@@ -333,11 +333,79 @@ app.MapDelete("/api/admin/geofences/{geofenceId:long}", async (
     return deleted ? Results.Ok(new { geofenceId, deleted = true }) : Results.NotFound();
 }).RequireAuthorization(policy => policy.RequireRole("Admin"));
 
+app.MapGet("/api/admin/users", async (
+    AuthRepository authRepo,
+    CancellationToken ct) =>
+{
+    var users = await authRepo.GetUsersAsync(ct);
+    return Results.Ok(users);
+}).RequireAuthorization(policy => policy.RequireRole("Admin"));
+
+app.MapPost("/api/admin/users", async (
+    CreateStandardUserRequest req,
+    AuthRepository authRepo,
+    CancellationToken ct) =>
+{
+    var result = await authRepo.CreateStandardUserAsync(req.Username, req.Password, ct);
+    if (!result.Ok)
+    {
+        return Results.BadRequest(new { error = result.Error });
+    }
+
+    return Results.Created($"/api/admin/users/{result.User!.UserId}", result.User);
+}).RequireAuthorization(policy => policy.RequireRole("Admin"));
+
+app.MapPut("/api/admin/users/{userId:long}/password", async (
+    long userId,
+    ChangePasswordRequest req,
+    ClaimsPrincipal principal,
+    AuthRepository authRepo,
+    CancellationToken ct) =>
+{
+    string? idStr = principal.FindFirstValue(ClaimTypes.NameIdentifier);
+    if (!long.TryParse(idStr, out long actorUserId))
+    {
+        return Results.Unauthorized();
+    }
+
+    bool actorIsAdmin = principal.IsInRole("Admin");
+    var result = await authRepo.ChangePasswordAsync(userId, req.NewPassword, actorUserId, actorIsAdmin, ct);
+    if (!result.Ok)
+    {
+        return Results.BadRequest(new { error = result.Error });
+    }
+
+    return Results.Ok(new { userId, updated = true });
+}).RequireAuthorization(policy => policy.RequireRole("Admin"));
+
+app.MapDelete("/api/admin/users/{userId:long}", async (
+    long userId,
+    ClaimsPrincipal principal,
+    AuthRepository authRepo,
+    CancellationToken ct) =>
+{
+    string? idStr = principal.FindFirstValue(ClaimTypes.NameIdentifier);
+    if (!long.TryParse(idStr, out long actorUserId))
+    {
+        return Results.Unauthorized();
+    }
+
+    var result = await authRepo.DeleteStandardUserAsync(userId, actorUserId, ct);
+    if (!result.Ok)
+    {
+        return Results.BadRequest(new { error = result.Error });
+    }
+
+    return Results.Ok(new { userId, deleted = true });
+}).RequireAuthorization(policy => policy.RequireRole("Admin"));
+
 app.MapHub<TelemetryHub>("/hubs/telemetry").RequireAuthorization();
 
 app.Run();
 
 public sealed record LoginRequest(string Username, string Password);
+public sealed record CreateStandardUserRequest(string Username, string Password);
+public sealed record ChangePasswordRequest(string NewPassword);
 
 public sealed record CreateGeofenceRequest(
     string Name,

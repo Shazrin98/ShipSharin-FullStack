@@ -60,6 +60,12 @@
       </button>
       }
 
+      @if (isAdmin()) {
+      <button type="button" class="secondary-btn" (click)="toggleUsersPanel()">
+        Accounts
+      </button>
+      }
+
       <label class="date-group">
         <span>From</span>
         <input type="date" [(ngModel)]="fromDateInput" />
@@ -399,6 +405,70 @@
         {{ simBusy() ? 'Starting...' : 'Start Simulation' }}
       </button>
     </div>
+  </section>
+  }
+
+  @if (isAdmin() && usersPanelOpen()) {
+  <section class="sim-panel" aria-label="Manage Accounts">
+    <div class="geofence-modal-header">
+      <strong>Manage Accounts (Admin)</strong>
+      <button type="button" class="toast-close" (click)="toggleUsersPanel()">×</button>
+    </div>
+
+    <div class="geofence-existing-title">Create Standard Account</div>
+    <label class="geofence-field">
+      <span>Username</span>
+      <input type="text" [value]="newUsername()" (input)="newUsername.set($any($event.target).value)"
+        placeholder="e.g. client_viewer" />
+    </label>
+    <label class="geofence-field">
+      <span>Password</span>
+      <input type="password" [value]="newUserPassword()" (input)="newUserPassword.set($any($event.target).value)"
+        placeholder="Set password" />
+    </label>
+    <div class="geofence-actions">
+      <button type="button" class="primary-btn" [disabled]="usersBusy()" (click)="createStandardUser()">
+        Create Standard User
+      </button>
+    </div>
+
+    <div class="geofence-existing-title">Change Password (Self or Standard)</div>
+    <label class="geofence-field">
+      <span>Target Account</span>
+      <select [value]="passwordTargetUserId() ?? ''" (change)="passwordTargetUserId.set(+$any($event.target).value)">
+        @for (u of usersList(); track u.userId) {
+        <option [value]="u.userId">{{ u.username }} ({{ u.role }})</option>
+        }
+      </select>
+    </label>
+    <label class="geofence-field">
+      <span>New Password</span>
+      <input type="password" [value]="newPasswordValue()" (input)="newPasswordValue.set($any($event.target).value)"
+        placeholder="Enter new password" />
+    </label>
+    <div class="geofence-actions">
+      <button type="button" class="secondary-btn" [disabled]="usersBusy()" (click)="submitPasswordChange()">
+        Update Password
+      </button>
+    </div>
+
+    <div class="geofence-existing-list">
+      <div class="geofence-existing-title">Existing Accounts</div>
+      @for (u of usersList(); track u.userId) {
+      <div class="geofence-existing-row">
+        <span>{{ u.username }} ({{ u.role }})</span>
+        @if (u.role === 'Standard') {
+        <button type="button" class="secondary-btn" [disabled]="usersBusy()" (click)="deleteStandardUser(u)">
+          Delete
+        </button>
+        }
+      </div>
+      }
+    </div>
+
+    @if (usersMessage()) {
+    <div class="sim-status-msg">{{ usersMessage() }}</div>
+    }
   </section>
   }
 
