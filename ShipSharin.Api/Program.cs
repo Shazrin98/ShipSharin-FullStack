@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.SignalR;
 using ShipSharin.Api.Hubs;
 using ShipSharin.Api.Services;
+using Npgsql;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -159,6 +160,66 @@ app.MapGet("/api/vessels/{vesselId:long}/route", async (
     var route = await repo.GetRouteAsync(vesselId, effectiveFrom, effectiveTo, includeSimulated, ct);
     return Results.Ok(route);
 }).RequireAuthorization();
+
+app.MapGet("/api/admin/vessels", async (TelemetryQueryRepository repo, CancellationToken ct) =>
+{
+    var items = await repo.GetAllVesselsForAdminAsync(ct);
+    return Results.Ok(items);
+}).RequireAuthorization(policy => policy.RequireRole("Admin"));
+
+app.MapPost("/api/admin/vessels", async (UpsertVesselRequest req, TelemetryQueryRepository repo, CancellationToken ct) =>
+{
+    if (string.IsNullOrWhiteSpace(req.VesselCode) ||
+        string.IsNullOrWhiteSpace(req.VesselName) ||
+        string.IsNullOrWhiteSpace(req.Imei))
+        return Results.BadRequest(new { error = "VesselCode, VesselName, and IMEI are required." });
+
+    if (req.Imei.Trim().Length > 20)
+        return Results.BadRequest(new { error = "IMEI must be 20 characters or fewer." });
+
+    if (req.DraftFullM <= req.DraftEmptyM || req.HopperCapacityM3 <= 0)
+        return Results.BadRequest(new { error = "DraftFullM must exceed DraftEmptyM and HopperCapacityM3 must be > 0." });
+
+    try
+    {
+        long id = await repo.CreateVesselAsync(req, ct);
+        return Results.Created($"/api/admin/vessels/{id}", new { vesselId = id });
+    }
+    catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
+    {
+        return Results.Conflict(new { error = "A vessel with that code or IMEI already exists." });
+    }
+}).RequireAuthorization(policy => policy.RequireRole("Admin"));
+
+app.MapPut("/api/admin/vessels/{id:long}", async (long id, UpsertVesselRequest req, TelemetryQueryRepository repo, CancellationToken ct) =>
+{
+    if (string.IsNullOrWhiteSpace(req.VesselCode) || string.IsNullOrWhiteSpace(req.VesselName))
+        return Results.BadRequest(new { error = "VesselCode and VesselName are required." });
+
+    if (req.DraftFullM <= req.DraftEmptyM || req.HopperCapacityM3 <= 0)
+        return Results.BadRequest(new { error = "DraftFullM must exceed DraftEmptyM and HopperCapacityM3 must be > 0." });
+
+    try
+    {
+        bool updated = await repo.UpdateVesselAsync(id, req, ct);
+        return updated ? Results.NoContent() : Results.NotFound();
+    }
+    catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
+    {
+        return Results.Conflict(new { error = "A vessel with that code or IMEI already exists." });
+    }
+}).RequireAuthorization(policy => policy.RequireRole("Admin"));
+
+app.MapDelete("/api/admin/vessels/{id:long}", async (
+    long id,
+    SimulationRunnerService simRunner,
+    TelemetryQueryRepository repo,
+    CancellationToken ct) =>
+{
+    simRunner.Stop(id);
+    bool ok = await repo.DeactivateVesselAsync(id, ct);
+    return ok ? Results.NoContent() : Results.NotFound();
+}).RequireAuthorization(policy => policy.RequireRole("Admin"));
 
 app.MapGet("/api/geofences", async (
     TelemetryQueryRepository repo,

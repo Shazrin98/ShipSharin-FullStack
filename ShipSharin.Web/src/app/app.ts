@@ -137,6 +137,31 @@ export class App implements OnInit, OnDestroy {
   readonly simLoadGeofenceId = signal<number | null>(null);
   readonly simDumpGeofenceId = signal<number | null>(null);
 
+  // Vessel management (Admin only)
+  readonly vesselsPanelOpen = signal(false);
+  readonly adminVessels = signal<{
+    vesselId: number;
+    vesselCode: string;
+    vesselName: string;
+    vesselType: string;
+    imei: string | null;
+    draftEmptyM: number;
+    draftFullM: number;
+    hopperCapacityM3: number;
+    isActive: boolean;
+  }[]>([]);
+  readonly editingVesselId = signal<number | null>(null);
+  readonly vesselCodeInput = signal('');
+  readonly vesselNameInput = signal('');
+  readonly vesselTypeInput = signal('Split Hopper');
+  readonly vesselImeiInput = signal('');
+  readonly vesselDraftEmptyInput = signal<number>(1.0);
+  readonly vesselDraftFullInput = signal<number>(3.5);
+  readonly vesselHopperCapInput = signal<number>(1125);
+  readonly vesselActiveInput = signal<boolean>(true);
+  readonly vesselsBusy = signal(false);
+  readonly vesselsMessage = signal<string | null>(null);
+
   private simPollTimer: ReturnType<typeof setInterval> | null = null;
 
   private L: typeof LeafletNamespace | null = null;
@@ -276,6 +301,135 @@ export class App implements OnInit, OnDestroy {
     this.geofenceLayerGroup = this.L.layerGroup().addTo(this.map);
     this.routeLayerGroup = this.L.layerGroup().addTo(this.map);
     this.mapInitialized = true;
+  }
+
+  toggleVesselsPanel(): void {
+    this.vesselsMessage.set(null);
+    const next = !this.vesselsPanelOpen();
+    this.vesselsPanelOpen.set(next);
+    if (next) {
+      void this.loadAdminVessels();
+    }
+  }
+
+  async loadAdminVessels(): Promise<void> {
+    try {
+      const res = await fetch(`${environment.apiBaseUrl}/api/admin/vessels`, {
+        credentials: 'include'
+      });
+      if (!res.ok) {
+        this.vesselsMessage.set(`Failed to load vessels (${res.status}).`);
+        return;
+      }
+      this.adminVessels.set(await res.json());
+    } catch {
+      this.vesselsMessage.set('Network error loading vessels.');
+    }
+  }
+
+  startEditVessel(v: {
+    vesselId: number;
+    vesselCode: string;
+    vesselName: string;
+    vesselType: string;
+    imei: string | null;
+    draftEmptyM: number;
+    draftFullM: number;
+    hopperCapacityM3: number;
+    isActive: boolean;
+  }): void {
+    this.editingVesselId.set(v.vesselId);
+    this.vesselCodeInput.set(v.vesselCode);
+    this.vesselNameInput.set(v.vesselName);
+    this.vesselTypeInput.set(v.vesselType);
+    this.vesselImeiInput.set(v.imei ?? '');
+    this.vesselDraftEmptyInput.set(v.draftEmptyM);
+    this.vesselDraftFullInput.set(v.draftFullM);
+    this.vesselHopperCapInput.set(v.hopperCapacityM3);
+    this.vesselActiveInput.set(v.isActive);
+    this.vesselsMessage.set(null);
+  }
+
+  resetVesselForm(): void {
+    this.editingVesselId.set(null);
+    this.vesselCodeInput.set('');
+    this.vesselNameInput.set('');
+    this.vesselTypeInput.set('Split Hopper');
+    this.vesselImeiInput.set('');
+    this.vesselDraftEmptyInput.set(1.0);
+    this.vesselDraftFullInput.set(3.5);
+    this.vesselHopperCapInput.set(1125);
+    this.vesselActiveInput.set(true);
+  }
+
+  async saveVessel(): Promise<void> {
+    if (!this.vesselCodeInput().trim() ||
+        !this.vesselNameInput().trim() ||
+        !this.vesselImeiInput().trim()) {
+      this.vesselsMessage.set('Vessel Code, Vessel Name, and IMEI are required.');
+      return;
+    }
+
+    this.vesselsBusy.set(true);
+    this.vesselsMessage.set(null);
+    const editId = this.editingVesselId();
+    const url = editId
+      ? `${environment.apiBaseUrl}/api/admin/vessels/${editId}`
+      : `${environment.apiBaseUrl}/api/admin/vessels`;
+    const method = editId ? 'PUT' : 'POST';
+
+    try {
+      const res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          vesselCode: this.vesselCodeInput().trim(),
+          vesselName: this.vesselNameInput().trim(),
+          vesselType: this.vesselTypeInput().trim() || 'Split Hopper',
+          imei: this.vesselImeiInput().trim() || null,
+          draftEmptyM: Number(this.vesselDraftEmptyInput()),
+          draftFullM: Number(this.vesselDraftFullInput()),
+          hopperCapacityM3: Number(this.vesselHopperCapInput()),
+          isActive: this.vesselActiveInput()
+        })
+      });
+
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        this.vesselsMessage.set(body.error ?? `Save failed (${res.status}).`);
+        return;
+      }
+
+      this.vesselsMessage.set(editId ? 'Vessel updated.' : 'Vessel created.');
+      this.resetVesselForm();
+      await Promise.all([this.loadAdminVessels(), this.refreshAll()]);
+    } catch {
+      this.vesselsMessage.set('Network error saving vessel.');
+    } finally {
+      this.vesselsBusy.set(false);
+    }
+  }
+
+  async deactivateVessel(vesselId: number, vesselCode: string): Promise<void> {
+    this.vesselsBusy.set(true);
+    this.vesselsMessage.set(null);
+    try {
+      const res = await fetch(`${environment.apiBaseUrl}/api/admin/vessels/${vesselId}`, {
+        method: 'DELETE',
+        credentials: 'include'
+      });
+      if (!res.ok) {
+        this.vesselsMessage.set(`Deactivate failed (${res.status}).`);
+        return;
+      }
+      this.vesselsMessage.set(`Deactivated vessel "${vesselCode}" and stopped any active simulation.`);
+      await Promise.all([this.loadAdminVessels(), this.refreshAll()]);
+    } catch {
+      this.vesselsMessage.set('Network error deactivating vessel.');
+    } finally {
+      this.vesselsBusy.set(false);
+    }
   }
 
   toggleUsersPanel(): void {

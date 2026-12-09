@@ -63,8 +63,142 @@ public sealed record TripDto(
     long? ParentTripId
 );
 
+public sealed record UpsertVesselRequest(
+    string VesselCode,
+    string VesselName,
+    string VesselType,
+    string? Imei,
+    decimal DraftEmptyM,
+    decimal DraftFullM,
+    decimal HopperCapacityM3,
+    bool IsActive = true
+);
+
+public sealed record AdminVesselDto(
+    long VesselId,
+    string VesselCode,
+    string VesselName,
+    string VesselType,
+    string? Imei,
+    decimal DraftEmptyM,
+    decimal DraftFullM,
+    decimal HopperCapacityM3,
+    bool IsActive
+);
+
 public sealed class TelemetryQueryRepository(string connectionString)
 {
+    public async Task<IReadOnlyList<AdminVesselDto>> GetAllVesselsForAdminAsync(CancellationToken ct)
+    {
+        const string sql = """
+        SELECT vessel_id, vessel_code, vessel_name, vessel_type, imei,
+               draft_empty_m, draft_full_m, hopper_capacity_m3, is_active
+        FROM vessels
+        ORDER BY vessel_id ASC;
+        """;
+
+        var list = new List<AdminVesselDto>();
+        await using var conn = new NpgsqlConnection(connectionString);
+        await conn.OpenAsync(ct);
+        await using var cmd = new NpgsqlCommand(sql, conn);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+
+        while (await reader.ReadAsync(ct))
+        {
+            list.Add(new AdminVesselDto(
+                VesselId: reader.GetInt64(0),
+                VesselCode: reader.GetString(1),
+                VesselName: reader.GetString(2),
+                VesselType: reader.IsDBNull(3) ? "Split Hopper" : reader.GetString(3),
+                Imei: reader.IsDBNull(4) ? null : reader.GetString(4),
+                DraftEmptyM: reader.GetDecimal(5),
+                DraftFullM: reader.GetDecimal(6),
+                HopperCapacityM3: reader.GetDecimal(7),
+                IsActive: reader.IsDBNull(8) ? true : reader.GetBoolean(8)
+            ));
+        }
+
+        return list;
+    }
+
+    public async Task<long> CreateVesselAsync(UpsertVesselRequest req, CancellationToken ct)
+    {
+        const string sql = """
+        INSERT INTO vessels (
+            vessel_code, vessel_name, vessel_type, imei,
+            draft_empty_m, draft_full_m, hopper_capacity_m3, is_active
+        )
+        VALUES (
+            @code, @name, @type, @imei,
+            @emptyM, @fullM, @capM3, @isActive
+        )
+        RETURNING vessel_id;
+        """;
+
+        await using var conn = new NpgsqlConnection(connectionString);
+        await conn.OpenAsync(ct);
+        await using var cmd = new NpgsqlCommand(sql, conn);
+    
+        cmd.Parameters.AddWithValue("code", req.VesselCode.Trim());
+        cmd.Parameters.AddWithValue("name", req.VesselName.Trim());
+        cmd.Parameters.AddWithValue("type", string.IsNullOrWhiteSpace(req.VesselType) ? "Split Hopper" : req.VesselType.Trim());
+        cmd.Parameters.AddWithValue("imei", req.Imei!.Trim());
+        cmd.Parameters.AddWithValue("emptyM", req.DraftEmptyM);
+        cmd.Parameters.AddWithValue("fullM", req.DraftFullM);
+        cmd.Parameters.AddWithValue("capM3", req.HopperCapacityM3);
+        cmd.Parameters.AddWithValue("isActive", req.IsActive);
+
+        var id = await cmd.ExecuteScalarAsync(ct);
+        return Convert.ToInt64(id);
+    }
+
+    public async Task<bool> UpdateVesselAsync(long vesselId, UpsertVesselRequest req, CancellationToken ct)
+    {
+        const string sql = """
+        UPDATE vessels
+        SET vessel_code = @code,
+            vessel_name = @name,
+            vessel_type = @type,
+            imei = @imei,
+            draft_empty_m = @emptyM,
+            draft_full_m = @fullM,
+            hopper_capacity_m3 = @capM3,
+            is_active = @isActive
+        WHERE vessel_id = @id;
+        """;
+
+        await using var conn = new NpgsqlConnection(connectionString);
+        await conn.OpenAsync(ct);
+        await using var cmd = new NpgsqlCommand(sql, conn);
+
+        cmd.Parameters.AddWithValue("id", vesselId);
+        cmd.Parameters.AddWithValue("code", req.VesselCode.Trim());
+        cmd.Parameters.AddWithValue("name", req.VesselName.Trim());
+        cmd.Parameters.AddWithValue("type", string.IsNullOrWhiteSpace(req.VesselType) ? "Split Hopper" : req.VesselType.Trim());
+        cmd.Parameters.AddWithValue("imei", req.Imei!.Trim());
+        cmd.Parameters.AddWithValue("emptyM", req.DraftEmptyM);
+        cmd.Parameters.AddWithValue("fullM", req.DraftFullM);
+        cmd.Parameters.AddWithValue("capM3", req.HopperCapacityM3);
+        cmd.Parameters.AddWithValue("isActive", req.IsActive);
+
+        return await cmd.ExecuteNonQueryAsync(ct) > 0;
+    }
+
+    public async Task<bool> DeactivateVesselAsync(long vesselId, CancellationToken ct)
+    {
+        const string sql = """
+        UPDATE vessels
+        SET is_active = FALSE
+        WHERE vessel_id = @id;
+        """;
+
+        await using var conn = new NpgsqlConnection(connectionString);
+        await conn.OpenAsync(ct);
+        await using var cmd = new NpgsqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("id", vesselId);
+        return await cmd.ExecuteNonQueryAsync(ct) > 0;
+    }
+
     public async Task<IReadOnlyList<VesselStatusDto>> GetVesselsWithLatestAsync(
         bool includeSimulated, CancellationToken ct)
     {

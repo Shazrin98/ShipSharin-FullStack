@@ -34,6 +34,28 @@
   font-size: 1.25rem;
 }
 
+.nav-btn.alert-btn {
+  background-color: #ea580c;
+  border-color: #ea580c;
+  color: #ffffff;
+}
+
+.nav-btn.alert-btn:hover {
+  background-color: #c2410c;
+  border-color: #c2410c;
+}
+
+.nav-btn.logout-btn {
+  background-color: #dc2626;
+  border-color: #dc2626;
+  color: #ffffff;
+}
+
+.nav-btn.logout-btn:hover {
+  background-color: #b91c1c;
+  border-color: #b91c1c;
+}
+
 .field {
   display: flex;
   flex-direction: column;
@@ -243,6 +265,15 @@ button:disabled {
   background: #172554;
 }
 
+.vessel-list {
+  max-height: 240px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding-right: 0.2rem;
+}
+
 .primary-metrics {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -298,6 +329,8 @@ small {
 }
 
 .trip-list {
+  max-height: 280px;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 0.45rem;
@@ -456,6 +489,8 @@ small {
   flex-direction: column;
   gap: 0.65rem;
   box-shadow: 0 18px 40px rgba(0, 0, 0, 0.7);
+  max-height: calc(100vh - 5.5rem);
+  overflow-y: auto;
 }
 
 .geofence-modal-header {
@@ -469,6 +504,33 @@ small {
   flex-direction: column;
   gap: 0.25rem;
   font-size: 0.8rem;
+}
+
+.geofence-existing-list {
+  max-height: 220px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding-right: 0.25rem;
+}
+
+.geofence-existing-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.4rem 0.5rem;
+  background: #1e293b;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  font-size: 0.8rem;
+}
+
+.geofence-row-actions {
+  display: flex;
+  gap: 0.35rem;
+  flex-shrink: 0;
 }
 
 .geofence-field input,
@@ -507,6 +569,8 @@ small {
   flex-direction: column;
   gap: 0.65rem;
   box-shadow: 0 18px 40px rgba(0, 0, 0, 0.7);
+  max-height: calc(100vh - 5.5rem);
+  overflow-y: auto;
 }
 
 .sim-progress {
