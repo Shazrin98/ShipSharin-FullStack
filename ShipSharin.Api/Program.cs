@@ -261,9 +261,9 @@ app.MapPost("/api/admin/geofences", async (
     CancellationToken ct) =>
 {
     string zoneType = req.ZoneType.Trim().ToUpperInvariant();
-    if (zoneType is not ("LOAD_ZONE" or "DUMP_ZONE"))
+    if (zoneType is not ("LOAD_ZONE" or "DUMP_ZONE" or "DREDGING" or "DUMPING"))
     {
-        return Results.BadRequest(new { error = "zoneType must be LOAD_ZONE or DUMP_ZONE." });
+        return Results.BadRequest(new { error = "ZoneType must be LOAD_ZONE, DUMP_ZONE, DREDGING, or DUMPING." });
     }
 
     if (req.LatLngPoints is null || req.LatLngPoints.Length < 3)

@@ -1,6 +1,7 @@
 using System.Globalization;
 using Npgsql;
 using NpgsqlTypes;
+using System.Collections.Concurrent;
 
 namespace BargeTelemetry.Ingestor.Services;
 
@@ -8,7 +9,12 @@ public sealed record TripSimulationOptions(
     int CloneOffsetMinutes = 120,
     double MaxPositionJitterMeters = 8.0,
     int MaxTimestampJitterSeconds = 15,
-    decimal MinDraftDropToCountDumpM = 0.35m
+    decimal MinDraftDropToCountDumpM = 0.35m,
+    decimal StartMinSpeedKmh = 2.5m,
+    int StartDwellSeconds = 60,
+    decimal StopMaxSpeedKmh = 1.2m,
+    int StopDwellSeconds = 120,
+    bool EnableAutoCloneOnComplete = false
 );
 
 public sealed class GeofenceTripService(
@@ -18,6 +24,24 @@ public sealed class GeofenceTripService(
 {
     private readonly Random _rng = new();
 
+    private sealed class VesselTripState
+    {
+        public DateTimeOffset? CandidateStartSince { get; set; }
+        public DateTimeOffset? CandidateStopSince { get; set; }
+    }
+
+    private readonly ConcurrentDictionary<long, VesselTripState> _tripStates = new();
+
+    private static bool IsLoadZone(string? zoneType) =>
+        zoneType is not null &&
+        (string.Equals(zoneType, "LOAD_ZONE", StringComparison.OrdinalIgnoreCase) ||
+         string.Equals(zoneType, "DREDGING", StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsDumpZone(string? zoneType) =>
+        zoneType is not null &&
+        (string.Equals(zoneType, "DUMP_ZONE", StringComparison.OrdinalIgnoreCase) ||
+         string.Equals(zoneType, "DUMPING", StringComparison.OrdinalIgnoreCase));
+
     public async Task ProcessIngestedPointAsync(
         long vesselId,
         long logId,
@@ -25,71 +49,101 @@ public sealed class GeofenceTripService(
         double longitude,
         double latitude,
         decimal? draftMeters,
-        CancellationToken ct)
+        CancellationToken ct,
+        decimal? speedKmh = null)
     {
         await using var conn = new NpgsqlConnection(connectionString);
         await conn.OpenAsync(ct);
 
-        // 1. Check which active geofences contain this point using PostGIS ST_Covers
         string? zoneType = await GetContainingZoneTypeAsync(conn, longitude, latitude, ct);
+        bool inLoadZone = IsLoadZone(zoneType);
+        bool inDumpZone = IsDumpZone(zoneType);
 
-        // 2. Load vessel draft & capacity parameters
         var vesselInfo = await GetVesselParamsAsync(conn, vesselId, ct);
         if (vesselInfo is null) return;
 
-        // 3. Check if there is currently an open real trip for this vessel
+        var state = _tripStates.GetOrAdd(vesselId, _ => new VesselTripState());
         var openTrip = await GetOpenRealTripAsync(conn, vesselId, ct);
 
         if (openTrip is null)
         {
-            // Start a real trip when leaving a LOAD_ZONE, or when moving with a loaded draft outside a DUMP_ZONE
-            bool shouldStartTrip = zoneType != "LOAD_ZONE" &&
-                ((draftMeters.HasValue && draftMeters.Value >= vesselInfo.Value.DraftEmptyM + 0.20m)
-                 || zoneType == "DUMP_ZONE");
+            state.CandidateStopSince = null;
 
-            if (shouldStartTrip)
+            bool speedOk = !speedKmh.HasValue || speedKmh.Value >= options.StartMinSpeedKmh;
+            bool draftOrZoneOk =
+                (draftMeters.HasValue && draftMeters.Value >= vesselInfo.Value.DraftEmptyM + 0.20m)
+                || inDumpZone
+                || (speedKmh.HasValue && speedKmh.Value >= options.StartMinSpeedKmh);
+
+            bool meetsStartCondition = !inLoadZone && speedOk && draftOrZoneOk;
+
+            if (!meetsStartCondition)
             {
-                long newTripId = await CreateRealTripAsync(
-                    conn, vesselId, recordedAt, draftMeters ?? vesselInfo.Value.DraftFullM, ct);
-
-                await AttachLogToTripAsync(conn, logId, recordedAt, newTripId, ct);
-                logger.LogInformation(
-                    "Started real trip {TripId} for vessel {VesselId} at {Time} (zone={Zone}, draft={Draft}m)",
-                    newTripId, vesselId, recordedAt, zoneType ?? "TRANSIT", draftMeters);
+                state.CandidateStartSince = null;
+                return;
             }
+
+            state.CandidateStartSince ??= recordedAt;
+            double elapsedStartSec = (recordedAt - state.CandidateStartSince.Value).TotalSeconds;
+            if (elapsedStartSec < options.StartDwellSeconds)
+            {
+                return;
+            }
+
+            state.CandidateStartSince = null;
+
+            long newTripId = await CreateRealTripAsync(
+                conn, vesselId, recordedAt, draftMeters ?? vesselInfo.Value.DraftFullM, ct);
+
+            await AttachLogToTripAsync(conn, logId, recordedAt, newTripId, ct);
+            logger.LogInformation(
+                "Started real trip {TripId} for vessel {VesselId} at {Time} (zone={Zone}, speed={Speed}, draft={Draft}m)",
+                newTripId, vesselId, recordedAt, zoneType ?? "TRANSIT", speedKmh, draftMeters);
             return;
         }
 
-        // Attach current log to the open real trip
+        state.CandidateStartSince = null;
         await AttachLogToTripAsync(conn, logId, recordedAt, openTrip.TripId, ct);
 
-        // 4. Complete the real trip when the vessel reaches/exits the DUMP_ZONE or returns to LOAD_ZONE after dumping
-        bool reachedDumpOrReturnedLoaded =
-            zoneType == "DUMP_ZONE" ||
-            (zoneType == "LOAD_ZONE" && openTrip.MinDraftSeenM.HasValue
+        bool returnedLoadedToLoadZone =
+            inLoadZone && openTrip.MinDraftSeenM.HasValue
              && openTrip.StartDraftM.HasValue
-             && (openTrip.StartDraftM.Value - openTrip.MinDraftSeenM.Value) >= options.MinDraftDropToCountDumpM);
+             && (openTrip.StartDraftM.Value - openTrip.MinDraftSeenM.Value) >= options.MinDraftDropToCountDumpM;
 
-        bool shouldCompleteTrip = false;
-        if (zoneType == "DUMP_ZONE")
+        bool dumpOrReturnConditionMet = false;
+        if (inDumpZone)
         {
             if (openTrip.EnteredDumpZone &&
                 (!draftMeters.HasValue || draftMeters.Value <= vesselInfo.Value.DraftEmptyM + 0.45m))
             {
-                shouldCompleteTrip = true;
+                dumpOrReturnConditionMet = true;
             }
             else
             {
                 await MarkEnteredDumpZoneAsync(conn, openTrip.TripId, ct);
             }
         }
-        else if (openTrip.EnteredDumpZone || reachedDumpOrReturnedLoaded)
+        else if (openTrip.EnteredDumpZone || returnedLoadedToLoadZone)
         {
-            shouldCompleteTrip = true;
+            dumpOrReturnConditionMet = true;
         }
 
-        if (!shouldCompleteTrip)
+        bool speedLowEnoughToStop = !speedKmh.HasValue || speedKmh.Value <= options.StopMaxSpeedKmh;
+
+        if (!dumpOrReturnConditionMet || !speedLowEnoughToStop)
+        {
+            state.CandidateStopSince = null;
             return;
+        }
+
+        state.CandidateStopSince ??= recordedAt;
+        double elapsedStopSec = (recordedAt - state.CandidateStopSince.Value).TotalSeconds;
+        if (elapsedStopSec < options.StopDwellSeconds)
+        {
+            return;
+        }
+
+        state.CandidateStopSince = null;
 
         decimal endDraft = draftMeters ?? vesselInfo.Value.DraftEmptyM;
         decimal startDraft = openTrip.StartDraftM ?? vesselInfo.Value.DraftFullM;
@@ -106,19 +160,21 @@ public sealed class GeofenceTripService(
             "Completed real trip {TripId} for vessel {VesselId}: startDraft={Start}m, endDraft={End}m, dump={Dump}m3",
             openTrip.TripId, vesselId, startDraft, endDraft, estimatedDumpM3);
 
-        // 5. Clone the completed physical trip on the server (is_simulated = TRUE)
-        long clonedTripId = await CloneTripWithVarianceAsync(
-            conn,
-            sourceTripId: openTrip.TripId,
-            vesselId: vesselId,
-            draftEmptyM: vesselInfo.Value.DraftEmptyM,
-            draftFullM: vesselInfo.Value.DraftFullM,
-            estimatedDumpM3: estimatedDumpM3,
-            ct: ct);
+        if (options.EnableAutoCloneOnComplete)
+        {
+            long clonedTripId = await CloneTripWithVarianceAsync(
+                conn,
+                sourceTripId: openTrip.TripId,
+                vesselId: vesselId,
+                draftEmptyM: vesselInfo.Value.DraftEmptyM,
+                draftFullM: vesselInfo.Value.DraftFullM,
+                estimatedDumpM3: estimatedDumpM3,
+                ct: ct);
 
-        logger.LogInformation(
-            "Generated simulated trip {ClonedTripId} (parent={ParentTripId}, offset=+{OffsetMin}m) for vessel {VesselId}",
-            clonedTripId, openTrip.TripId, options.CloneOffsetMinutes, vesselId);
+            logger.LogInformation(
+                "Generated simulated trip {ClonedTripId} (parent={ParentTripId}, offset=+{OffsetMin}m) for vessel {VesselId}",
+                clonedTripId, openTrip.TripId, options.CloneOffsetMinutes, vesselId);
+        }
     }
 
     private static async Task<string?> GetContainingZoneTypeAsync(
@@ -128,8 +184,14 @@ public sealed class GeofenceTripService(
             SELECT zone_type
             FROM geofences
             WHERE is_active = TRUE
-              AND ST_Covers(boundary, ST_SetSRID(ST_MakePoint(@lon, @lat), 4326))
-            ORDER BY CASE zone_type WHEN 'DUMP_ZONE' THEN 1 WHEN 'LOAD_ZONE' THEN 2 ELSE 3 END
+                AND ST_Covers(boundary, ST_SetSRID(ST_MakePoint(@lon, @lat), 4326))
+            ORDER BY CASE UPPER(zone_type)
+                WHEN 'DUMP_ZONE' THEN 1
+                WHEN 'DUMPING' THEN 1
+                WHEN 'LOAD_ZONE' THEN 2
+                WHEN 'DREDGING' THEN 2
+                ELSE 3
+            END
             LIMIT 1;
             """;
 
@@ -181,7 +243,7 @@ public sealed class GeofenceTripService(
                     EXISTS (
                         SELECT 1 FROM geofences g
                         WHERE g.is_active = TRUE
-                          AND g.zone_type = 'DUMP_ZONE'
+                          AND UPPER(g.zone_type) IN ('DUMP_ZONE', 'DUMPING')
                           AND ST_Covers(g.boundary, tl.position)
                     )
                 ) AS entered_dump_zone

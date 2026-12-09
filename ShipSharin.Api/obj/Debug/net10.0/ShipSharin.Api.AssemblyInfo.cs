@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("ShipSharin.Api")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+e92a8b43668fb0214549c38861e18b300b03b52e")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+7abd3303f4d111de6b623371cb7e5542219baf75")]
 [assembly: System.Reflection.AssemblyProductAttribute("ShipSharin.Api")]
 [assembly: System.Reflection.AssemblyTitleAttribute("ShipSharin.Api")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

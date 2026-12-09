@@ -23,6 +23,22 @@ import {
 import { environment } from '../environments/environment.dev';
 // import { environment } from '../environments/environment.prod'; // Uncomment this line and comment the dev import above when deploying to production
 
+export interface SimulationStatus {
+  vesselId: number;
+  vesselCode: string;
+  corridor: string;
+  state: 'Scheduled' | 'Running' | 'Idle' | 'Stopped' | 'Completed' | 'Error' | string;
+  isRunning: boolean;
+  currentTrip: number;
+  totalTrips: number;
+  currentStep: number;
+  totalSteps: number;
+  activeTripId?: number | null;
+  scheduledStartAt?: string | null;
+  scheduledStopAt?: string | null;
+  lastError?: string | null;
+}
+
 @Component({
   selector: 'app-root',
   standalone: true,
@@ -96,24 +112,26 @@ export class App implements OnInit, OnDestroy {
   readonly simCorridor = signal<string>('KPERLIS');
   readonly simTripCount = signal<number>(3);
   readonly simStepDelayMs = signal<number>(1500);
+  readonly simIdleGapMinutes = signal<number>(1);
   readonly simBusy = signal(false);
   readonly simStatusMessage = signal<string | null>(null);
-  readonly simLiveStatus = signal<{
-    isRunning: boolean;
-    currentTrip: number;
-    totalTrips: number;
-    currentStep: number;
-    totalSteps: number;
-    corridor: string;
-    lastError?: string | null;
-  } | null>(null);
+  simLiveStatus = signal<SimulationStatus | null>(null);
+  simScheduledStart = signal<string>('');
+  simScheduledStop = signal<string>('');
+  simIdleGapMs = signal<number>(10000);
 
   readonly loadZones = computed(() =>
-    this.geofences().filter((z) => z.zoneType === 'LOAD_ZONE')
+    this.geofences().filter((z) => {
+      const t = z.zoneType?.toUpperCase();
+      return t === 'LOAD_ZONE' || t === 'DREDGING';
+    })
   );
 
   readonly dumpZones = computed(() =>
-    this.geofences().filter((z) => z.zoneType === 'DUMP_ZONE')
+    this.geofences().filter((z) => {
+      const t = z.zoneType?.toUpperCase();
+      return t === 'DUMP_ZONE' || t === 'DUMPING';
+    })
   );
 
   readonly simLoadGeofenceId = signal<number | null>(null);
@@ -190,6 +208,10 @@ export class App implements OnInit, OnDestroy {
   }
 
   async ngOnDestroy(): Promise<void> {
+    if (this.simPollTimer) {
+      clearInterval(this.simPollTimer);
+      this.simPollTimer = null;
+    }
     await this.streamService.disconnectHub();
     this.map?.remove();
   }
@@ -566,7 +588,9 @@ export class App implements OnInit, OnDestroy {
   startEditGeofence(zone: GeofenceItem): void {
     this.editingGeofenceId.set(zone.geofenceId);
     this.newGeofenceName.set(zone.name);
-    this.newGeofenceType.set(zone.zoneType === 'LOAD_ZONE' ? 'LOAD_ZONE' : 'DUMP_ZONE');
+    const zoneTypeUpper = zone.zoneType?.toUpperCase() ?? '';
+    const isLoad = zoneTypeUpper === 'LOAD_ZONE' || zoneTypeUpper === 'DREDGING';
+    this.newGeofenceType.set(isLoad ? 'LOAD_ZONE' : 'DUMP_ZONE');
 
     try {
       const parsed = JSON.parse(zone.geoJsonGeometry);
@@ -702,7 +726,9 @@ export class App implements OnInit, OnDestroy {
     for (const zone of this.geofences()) {
       try {
         const geom = JSON.parse(zone.geoJsonGeometry);
-        const color = zone.zoneType === 'DUMP_ZONE' ? '#d97706' : '#0284c7';
+        const zoneTypeUpper = zone.zoneType?.toUpperCase() ?? '';
+        const isDump = zoneTypeUpper === 'DUMP_ZONE' || zoneTypeUpper === 'DUMPING';
+        const color = isDump ? '#d97706' : '#0284c7';
         const layer = this.L.geoJSON(geom, {
           style: {
             color,
@@ -832,6 +858,13 @@ export class App implements OnInit, OnDestroy {
     }
   }
 
+  private toIsoOrNull(localDateTime: string): string | null {
+    const trimmed = localDateTime.trim();
+    if (!trimmed) return null;
+    const parsed = new Date(trimmed);
+    return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+  }
+
   async startSimulation(): Promise<void> {
     const vesselId = Number(this.simVesselId());
     const vessel = this.vessels().find((v) => v.vesselId === vesselId);
@@ -840,9 +873,19 @@ export class App implements OnInit, OnDestroy {
     const dumpGeofenceId = this.simDumpGeofenceId() ?? this.dumpZones()[0]?.geofenceId ?? null;
     const tripCount = Math.min(20, Math.max(1, Number(this.simTripCount()) || 1));
     const stepDelayMs = Math.min(15000, Math.max(300, Number(this.simStepDelayMs()) || 1500));
+    const idleGapMinutes = Math.min(60, Math.max(0, Number(this.simIdleGapMinutes()) || 0));
+    const idleGapMs = Math.round(idleGapMinutes * 60_000);
 
     if (!loadGeofenceId || !dumpGeofenceId) {
       this.simStatusMessage.set('Select both an active Dredging Zone and Dumping Zone first.');
+      return;
+    }
+
+    const scheduledStartAt = this.toIsoOrNull(this.simScheduledStart());
+    const scheduledStopAt = this.toIsoOrNull(this.simScheduledStop());
+
+    if (scheduledStartAt && scheduledStopAt && new Date(scheduledStopAt) <= new Date(scheduledStartAt)) {
+      this.simStatusMessage.set('Scheduled Stop must be later than Scheduled Start.');
       return;
     }
 
@@ -860,7 +903,11 @@ export class App implements OnInit, OnDestroy {
           loadGeofenceId,
           dumpGeofenceId,
           tripCount,
-          stepDelayMs
+          stepDelayMs,
+          idleGapMs,
+          scheduledStartAt,
+          scheduledStopAt,
+          createTripRecords: true
         })
       });
 
@@ -870,9 +917,16 @@ export class App implements OnInit, OnDestroy {
         return;
       }
 
-      const status = await res.json();
+      const status: SimulationStatus = await res.json();
       this.simLiveStatus.set(status);
-      this.simStatusMessage.set(`Started ${tripCount} simulated trip(s).`);
+
+      if (status.state === 'Scheduled' && status.scheduledStartAt) {
+        this.simStatusMessage.set(
+          `Scheduled ${tripCount} trip(s) starting at ${new Date(status.scheduledStartAt).toLocaleString()}.`
+        );
+      } else {
+        this.simStatusMessage.set(`Started ${tripCount} simulated trip(s).`);
+      }
 
       if (this.simPollTimer) {
         clearInterval(this.simPollTimer);

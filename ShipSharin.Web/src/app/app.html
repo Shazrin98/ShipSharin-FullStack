@@ -304,7 +304,7 @@
     </label>
 
     <label class="geofence-field">
-      <span>Coordinates (one "lat, lng" per line)</span>
+      <span>Coordinates (one "latitude, longitude" per line)</span>
       <textarea rows="5" [value]="newGeofenceCoordsText()"
         (input)="newGeofenceCoordsText.set($any($event.target).value)"></textarea>
     </label>
@@ -351,12 +351,6 @@
       </select>
     </label>
 
-    <!-- <label class="geofence-field">
-      <span>Corridor / Zone Name</span>
-      <input type="text" [value]="simCorridor()" (input)="simCorridor.set($any($event.target).value)"
-        placeholder="KPERLIS, MERSING, or custom zone name" />
-    </label> -->
-
     <label class="geofence-field">
       <span>Dredging Zone (LOAD_ZONE)</span>
       <select [value]="simLoadGeofenceId() ?? ''"
@@ -384,17 +378,59 @@
     </label>
 
     <label class="geofence-field">
-      <span>Step Delay (ms)</span>
-      <input type="number" min="300" max="15000" step="100" [value]="simStepDelayMs()"
-        (input)="simStepDelayMs.set(+$any($event.target).value)" />
+      <span>Step Delay (ms — time per waypoint step)</span>
+      <input
+        type="number"
+        min="300"
+        max="15000"
+        step="100"
+        [value]="simStepDelayMs()"
+        (input)="simStepDelayMs.set(+$any($event.target).value)"
+      />
+      <small class="field-hint">
+        ~{{ (simStepDelayMs() / 1000) | number:'1.1-1' }}s per step (~{{ ((simStepDelayMs() * 6) / 1000) | number:'1.1-1' }}s per 6-step trip)
+      </small>
+    </label>
+
+    <label class="geofence-field">
+      <span>Scheduled Start (Optional)</span>
+      <input type="datetime-local" [value]="simScheduledStart()"
+        (input)="simScheduledStart.set($any($event.target).value)" />
+    </label>
+
+    <label class="geofence-field">
+      <span>Scheduled Stop (Optional)</span>
+      <input type="datetime-local" [value]="simScheduledStop()"
+        (input)="simScheduledStop.set($any($event.target).value)" />
+    </label>
+
+    <label class="geofence-field">
+      <span>Idle Gap Between Trips (min)</span>
+      <input
+        type="number"
+        min="0"
+        max="60"
+        step="0.5"
+        [value]="simIdleGapMinutes()"
+        (input)="simIdleGapMinutes.set(+$any($event.target).value)"
+      />
     </label>
 
     @if (simLiveStatus(); as st) {
     <div class="sim-progress">
-      <span>Status: {{ st.isRunning ? 'Running' : 'Idle' }}</span>
+      <span>State: <strong>{{ st.state }}</strong> ({{ st.isRunning ? 'Active' : 'Inactive' }})</span>
       <span>Trip {{ st.currentTrip }}/{{ st.totalTrips }} · Step {{ st.currentStep }}/{{ st.totalSteps }}</span>
+      @if (st.activeTripId) {
+      <span>Active Trip ID: #{{ st.activeTripId }}</span>
+      }
+      @if (st.scheduledStartAt) {
+      <span>Start At: {{ st.scheduledStartAt | date:'short' }}</span>
+      }
+      @if (st.scheduledStopAt) {
+      <span>Stop At: {{ st.scheduledStopAt | date:'short' }}</span>
+      }
       @if (st.lastError) {
-      <div class="geence-error">{{ st.lastError }}</div>
+      <div class="geofence-error">{{ st.lastError }}</div>
       }
     </div>
     }

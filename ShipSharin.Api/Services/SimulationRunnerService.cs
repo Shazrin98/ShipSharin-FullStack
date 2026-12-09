@@ -1,5 +1,8 @@
 using System.Collections.Concurrent;
+using System.Text.Json;
 using Microsoft.AspNetCore.SignalR;
+using Npgsql;
+using NpgsqlTypes;
 using ShipSharin.Api.Hubs;
 
 namespace ShipSharin.Api.Services;
@@ -10,19 +13,27 @@ public sealed record SimulationStartRequest(
     string? Corridor = null,
     long? LoadGeofenceId = null,
     long? DumpGeofenceId = null,
-    int TripCount = 3,
-    int StepDelayMs = 1500
+    int TripCount = 1,
+    int StepDelayMs = 1500,
+    int IdleGapMs = 10000,
+    DateTimeOffset? ScheduledStartAt = null,
+    DateTimeOffset? ScheduledStopAt = null,
+    bool CreateTripRecords = true
 );
 
 public sealed record SimulationStatusDto(
     long VesselId,
     string VesselCode,
     string Corridor,
+    string State, // "Scheduled", "Running", "Idle", "Stopped", "Completed", "Error"
     bool IsRunning,
     int CurrentTrip,
     int TotalTrips,
     int CurrentStep,
     int TotalSteps,
+    long? ActiveTripId = null,
+    DateTimeOffset? ScheduledStartAt = null,
+    DateTimeOffset? ScheduledStopAt = null,
     string? LastError = null
 );
 
@@ -39,10 +50,73 @@ public sealed class SimulationRunnerService(
     IHubContext<TelemetryHub> hubContext,
     GeofenceTransitionTracker transitionTracker,
     TelemetryQueryRepository repo,
+    IConfiguration configuration,
     ILogger<SimulationRunnerService> logger)
 {
     private readonly ConcurrentDictionary<long, CancellationTokenSource> _activeRuns = new();
     private readonly ConcurrentDictionary<long, SimulationStatusDto> _statuses = new();
+
+    private string GetConnectionString() =>
+        configuration.GetConnectionString("Postgres")
+        ?? configuration.GetConnectionString("BargeTelemetry")
+        ?? configuration.GetConnectionString("DefaultConnection")
+        ?? Environment.GetEnvironmentVariable("ConnectionStrings__Postgres")
+        ?? Environment.GetEnvironmentVariable("ConnectionStrings__BargeTelemetry")
+        ?? throw new InvalidOperationException("PostgreSQL connection string not configured.");
+
+    private static bool IsLoadZone(string? zoneType) =>
+        zoneType is not null &&
+        (string.Equals(zoneType, "LOAD_ZONE", StringComparison.OrdinalIgnoreCase) ||
+         string.Equals(zoneType, "DREDGING", StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsDumpZone(string? zoneType) =>
+        zoneType is not null &&
+        (string.Equals(zoneType, "DUMP_ZONE", StringComparison.OrdinalIgnoreCase) ||
+         string.Equals(zoneType, "DUMPING", StringComparison.OrdinalIgnoreCase));
+
+    private async Task<long?> StartSimulatedTripRowAsync(
+        long vesselId, DateTimeOffset startedAt, decimal startDraftM, CancellationToken ct)
+    {
+        const string sql = """
+            INSERT INTO trips (vessel_id, status, started_at, start_draft_m, is_simulated, parent_trip_id)
+            VALUES (@vesselId, 'IN_PROGRESS', @startedAt, @startDraftM, TRUE, NULL)
+            RETURNING trip_id;
+            """;
+
+        await using var conn = new NpgsqlConnection(GetConnectionString());
+        await conn.OpenAsync(ct);
+        await using var cmd = new NpgsqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("vesselId", vesselId);
+        cmd.Parameters.Add("startedAt", NpgsqlDbType.TimestampTz).Value = startedAt.UtcDateTime;
+        cmd.Parameters.AddWithValue("startDraftM", startDraftM);
+
+        object? res = await cmd.ExecuteScalarAsync(CancellationToken.None);
+        return res is long id ? id : res is null or DBNull ? null : Convert.ToInt64(res);
+    }
+
+    private async Task CompleteSimulatedTripRowAsync(
+        long tripId, DateTimeOffset endedAt, decimal endDraftM, decimal estimatedDumpM3)
+    {
+        const string sql = """
+            UPDATE trips
+            SET status = 'COMPLETED',
+                ended_at = @endedAt,
+                end_draft_m = @endDraftM,
+                estimated_dump_m3 = @estimatedDumpM3
+            WHERE trip_id = @tripId
+              AND status = 'IN_PROGRESS';
+            """;
+
+        await using var conn = new NpgsqlConnection(GetConnectionString());
+        await conn.OpenAsync(CancellationToken.None);
+        await using var cmd = new NpgsqlCommand(sql, conn);
+        cmd.Parameters.Add("endedAt", NpgsqlDbType.TimestampTz).Value = endedAt.UtcDateTime;
+        cmd.Parameters.AddWithValue("endDraftM", endDraftM);
+        cmd.Parameters.AddWithValue("estimatedDumpM3", estimatedDumpM3);
+        cmd.Parameters.AddWithValue("tripId", tripId);
+
+        await cmd.ExecuteNonQueryAsync(CancellationToken.None);
+    }
 
     public SimulationStatusDto? GetStatus(long vesselId) =>
         _statuses.TryGetValue(vesselId, out var status) ? status : null;
@@ -66,14 +140,18 @@ public sealed class SimulationRunnerService(
     {
         return TryStartAsync(request, CancellationToken.None).GetAwaiter().GetResult().Status
             ?? new SimulationStatusDto(
-                request.VesselId,
-                request.VesselCode,
-                (request.Corridor ?? string.Empty).Trim().ToUpperInvariant(),
+                VesselId: request.VesselId,
+                VesselCode: request.VesselCode,
+                Corridor: (request.Corridor ?? string.Empty).Trim().ToUpperInvariant(),
+                State: "Error",
                 IsRunning: false,
                 CurrentTrip: 0,
                 TotalTrips: Math.Clamp(request.TripCount, 1, 20),
                 CurrentStep: 0,
                 TotalSteps: 0,
+                ActiveTripId: null,
+                ScheduledStartAt: request.ScheduledStartAt,
+                ScheduledStopAt: request.ScheduledStopAt,
                 LastError: "Failed to start simulation.");
     }
 
@@ -83,109 +161,163 @@ public sealed class SimulationRunnerService(
         string corridor,
         int tripCount,
         int delayMs,
+        int idleGapMs,
+        DateTimeOffset? scheduledStartAt,
+        DateTimeOffset? scheduledStopAt,
+        bool createTripRecords,
         IReadOnlyList<SimWaypoint> waypoints,
         IReadOnlyList<ActiveGeofenceZone> activeZones,
         CancellationToken ct)
     {
+        long? activeTripId = null;
+        decimal currentStartDraft = 3.5m;
+        decimal lastDraft = 1.0m;
+        int currentTripNum = 0;
+        int currentStepNum = 0;
+
         try
         {
-            var effectiveWaypoints = BuildWaypointsFromZones(corridor, activeZones) ?? waypoints;
+            if (scheduledStartAt.HasValue && scheduledStartAt.Value > DateTimeOffset.UtcNow)
+            {
+                _statuses[vesselId] = new SimulationStatusDto(
+                    vesselId, vesselCode, corridor,
+                    State: "Scheduled", IsRunning: true,
+                    CurrentTrip: 0, TotalTrips: tripCount,
+                    CurrentStep: 0, TotalSteps: waypoints.Count,
+                    ActiveTripId: null,
+                    ScheduledStartAt: scheduledStartAt,
+                    ScheduledStopAt: scheduledStopAt);
+
+                while (DateTimeOffset.UtcNow < scheduledStartAt.Value)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var remaining = scheduledStartAt.Value - DateTimeOffset.UtcNow;
+                    var slice = remaining > TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : remaining;
+                    if (slice > TimeSpan.Zero)
+                    {
+                        await Task.Delay(slice, ct);
+                    }
+                }
+            }
 
             for (int trip = 1; trip <= tripCount; trip++)
             {
                 ct.ThrowIfCancellationRequested();
+                if (scheduledStopAt.HasValue && DateTimeOffset.UtcNow >= scheduledStopAt.Value)
+                    break;
 
-                for (int step = 0; step < effectiveWaypoints.Count; step++)
+                currentTripNum = trip;
+                activeTripId = null;
+
+                for (int step = 0; step < waypoints.Count; step++)
                 {
                     ct.ThrowIfCancellationRequested();
+                    if (scheduledStopAt.HasValue && DateTimeOffset.UtcNow >= scheduledStopAt.Value)
+                        break;
 
-                    var wp = effectiveWaypoints[step];
+                    currentStepNum = step + 1;
+                    var wp = waypoints[step];
                     var now = DateTimeOffset.UtcNow;
+                    lastDraft = wp.DraftMeters;
+
+                    if (createTripRecords && activeTripId is null && wp.Stage is not "APPROACH_LOAD" and not "APPROACH_DREDGE")
+                    {
+                        currentStartDraft = wp.DraftMeters > 1.5m ? wp.DraftMeters : 3.5m;
+                        activeTripId = await StartSimulatedTripRowAsync(vesselId, now, currentStartDraft, ct);
+                    }
 
                     _statuses[vesselId] = new SimulationStatusDto(
-                        vesselId,
-                        vesselCode,
-                        corridor,
-                        IsRunning: true,
-                        CurrentTrip: trip,
-                        TotalTrips: tripCount,
-                        CurrentStep: step + 1,
-                        TotalSteps: effectiveWaypoints.Count);
+                        vesselId, vesselCode, corridor,
+                        State: "Running", IsRunning: true,
+                        CurrentTrip: trip, TotalTrips: tripCount,
+                        CurrentStep: step + 1, TotalSteps: waypoints.Count,
+                        ActiveTripId: activeTripId,
+                        ScheduledStartAt: scheduledStartAt,
+                        ScheduledStopAt: scheduledStopAt);
 
                     var pushPayload = new TelemetryPushDto(
-                        vesselId,
-                        vesselCode,
-                        now,
-                        wp.Latitude,
-                        wp.Longitude,
-                        wp.SpeedKmh,
-                        wp.HeadingDeg,
-                        wp.DraftMeters,
+                        vesselId, vesselCode, now,
+                        wp.Latitude, wp.Longitude, wp.SpeedKmh, wp.HeadingDeg, wp.DraftMeters,
                         Ain1Mv: wp.DraftMeters > 2.0m ? 3500 : 1200,
-                        ExtVoltageMv: 12200,
-                        BatteryPct: 100,
-                        GsmSignal: 5,
-                        TripId: null,
-                        IsSimulated: true);
+                        ExtVoltageMv: 12200, BatteryPct: 100, GsmSignal: 5,
+                        TripId: activeTripId, IsSimulated: true);
 
                     await hubContext.Clients.Group("all_vessels").SendAsync("TelemetryUpdated", pushPayload, ct);
                     await hubContext.Clients.Group($"vessel_{vesselId}").SendAsync("TelemetryUpdated", pushPayload, ct);
 
                     await transitionTracker.ProcessPointAsync(
-                        vesselId,
-                        vesselCode,
-                        now,
-                        isSimulated: true,
-                        wp.Latitude,
-                        wp.Longitude,
-                        activeZones,
-                        ct);
+                        vesselId, vesselCode, now, isSimulated: true,
+                        wp.Latitude, wp.Longitude, activeZones, ct);
+
+                    if (createTripRecords && activeTripId.HasValue && wp.Stage == "DUMPING")
+                    {
+                        decimal dumpM3 = Math.Round(Math.Max(0m, currentStartDraft - wp.DraftMeters) * 450m, 2);
+                        await CompleteSimulatedTripRowAsync(activeTripId.Value, now, wp.DraftMeters, dumpM3);
+                        activeTripId = null;
+                    }
 
                     await Task.Delay(delayMs, ct);
+                }
+
+                if (createTripRecords && activeTripId.HasValue)
+                {
+                    decimal dumpM3 = Math.Round(Math.Max(0m, currentStartDraft - lastDraft) * 450m, 2);
+                    await CompleteSimulatedTripRowAsync(activeTripId.Value, DateTimeOffset.UtcNow, lastDraft, dumpM3);
+                    activeTripId = null;
+                }
+
+                if (trip < tripCount && idleGapMs > 0)
+                {
+                    if (scheduledStopAt.HasValue && DateTimeOffset.UtcNow >= scheduledStopAt.Value)
+                        break;
+
+                    _statuses[vesselId] = new SimulationStatusDto(
+                        vesselId, vesselCode, corridor,
+                        State: "Idle", IsRunning: true,
+                        CurrentTrip: trip, TotalTrips: tripCount,
+                        CurrentStep: currentStepNum, TotalSteps: waypoints.Count,
+                        ActiveTripId: null,
+                        ScheduledStartAt: scheduledStartAt,
+                        ScheduledStopAt: scheduledStopAt);
+
+                    await Task.Delay(idleGapMs, ct);
                 }
             }
 
             _statuses[vesselId] = new SimulationStatusDto(
-                vesselId,
-                vesselCode,
-                corridor,
-                IsRunning: false,
-                CurrentTrip: tripCount,
-                TotalTrips: tripCount,
-                CurrentStep: effectiveWaypoints.Count,
-                TotalSteps: effectiveWaypoints.Count);
+                vesselId, vesselCode, corridor,
+                State: "Completed", IsRunning: false,
+                CurrentTrip: currentTripNum, TotalTrips: tripCount,
+                CurrentStep: currentStepNum, TotalSteps: waypoints.Count,
+                ActiveTripId: null,
+                ScheduledStartAt: scheduledStartAt,
+                ScheduledStopAt: scheduledStopAt);
         }
         catch (OperationCanceledException)
         {
+            if (createTripRecords && activeTripId.HasValue)
+            {
+                decimal dumpM3 = Math.Round(Math.Max(0m, currentStartDraft - lastDraft) * 450m, 2);
+                await CompleteSimulatedTripRowAsync(activeTripId.Value, DateTimeOffset.UtcNow, lastDraft, dumpM3);
+            }
+
             if (_statuses.TryGetValue(vesselId, out var current))
             {
-                _statuses[vesselId] = new SimulationStatusDto(
-                    current.VesselId,
-                    current.VesselCode,
-                    current.Corridor,
-                    IsRunning: false,
-                    current.CurrentTrip,
-                    current.TotalTrips,
-                    current.CurrentStep,
-                    current.TotalSteps,
-                    current.LastError);
+                _statuses[vesselId] = current with { State = "Stopped", IsRunning = false, ActiveTripId = null };
             }
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "Simulation failed for vessel {VesselId}", vesselId);
+            if (createTripRecords && activeTripId.HasValue)
+            {
+                decimal dumpM3 = Math.Round(Math.Max(0m, currentStartDraft - lastDraft) * 450m, 2);
+                await CompleteSimulatedTripRowAsync(activeTripId.Value, DateTimeOffset.UtcNow, lastDraft, dumpM3);
+            }
+
             if (_statuses.TryGetValue(vesselId, out var current))
             {
-                _statuses[vesselId] = new SimulationStatusDto(
-                    current.VesselId,
-                    current.VesselCode,
-                    current.Corridor,
-                    IsRunning: false,
-                    current.CurrentTrip,
-                    current.TotalTrips,
-                    current.CurrentStep,
-                    current.TotalSteps,
-                    LastError: ex.Message);
+                _statuses[vesselId] = current with { State = "Error", IsRunning = false, ActiveTripId = null, LastError = ex.Message };
             }
         }
         finally
@@ -215,15 +347,15 @@ public sealed class SimulationRunnerService(
 
             loadZone = activeZones.FirstOrDefault(z =>
                 z.GeofenceId == request.LoadGeofenceId.Value &&
-                string.Equals(z.ZoneType, "LOAD_ZONE", StringComparison.OrdinalIgnoreCase));
+                IsLoadZone(z.ZoneType));
 
             dumpZone = activeZones.FirstOrDefault(z =>
                 z.GeofenceId == request.DumpGeofenceId.Value &&
-                string.Equals(z.ZoneType, "DUMP_ZONE", StringComparison.OrdinalIgnoreCase));
+                IsDumpZone(z.ZoneType));
 
             if (loadZone is null || dumpZone is null)
             {
-                return (false, "Selected Dredging (LOAD_ZONE) or Dumping (DUMP_ZONE) geofence is not active or does not match its zone type.", null);
+                return (false, "Selected Dredging (LOAD_ZONE/DREDGING) or Dumping (DUMP_ZONE/DUMPING) geofence is not active or does not match its zone type.", null);
             }
         }
         else
@@ -235,16 +367,16 @@ public sealed class SimulationRunnerService(
             }
 
             loadZone = activeZones.FirstOrDefault(z =>
-                string.Equals(z.ZoneType, "LOAD_ZONE", StringComparison.OrdinalIgnoreCase) &&
+                IsLoadZone(z.ZoneType) &&
                 z.Name.Contains(filter, StringComparison.OrdinalIgnoreCase));
 
             dumpZone = activeZones.FirstOrDefault(z =>
-                string.Equals(z.ZoneType, "DUMP_ZONE", StringComparison.OrdinalIgnoreCase) &&
+                IsDumpZone(z.ZoneType) &&
                 z.Name.Contains(filter, StringComparison.OrdinalIgnoreCase));
 
             if (loadZone is null || dumpZone is null)
             {
-                return (false, $"No active LOAD_ZONE and DUMP_ZONE pair found matching '{filter}'.", null);
+                return (false, $"No active dredging and dumping zone pair found matching '{filter}'.", null);
             }
         }
 
@@ -260,6 +392,10 @@ public sealed class SimulationRunnerService(
 
         int tripCount = Math.Clamp(request.TripCount, 1, 20);
         int delayMs = Math.Clamp(request.StepDelayMs, 300, 15000);
+        int idleGapMs = Math.Clamp(request.IdleGapMs, 0, 3600000);
+
+        bool isScheduledFuture = request.ScheduledStartAt.HasValue && request.ScheduledStartAt.Value > DateTimeOffset.UtcNow;
+        string initialState = isScheduledFuture ? "Scheduled" : "Running";
 
         Stop(request.VesselId);
 
@@ -267,19 +403,35 @@ public sealed class SimulationRunnerService(
         _activeRuns[request.VesselId] = cts;
 
         var initialStatus = new SimulationStatusDto(
-            request.VesselId,
-            request.VesselCode,
-            label,
+            VesselId: request.VesselId,
+            VesselCode: request.VesselCode,
+            Corridor: label,
+            State: initialState,
             IsRunning: true,
             CurrentTrip: 0,
             TotalTrips: tripCount,
             CurrentStep: 0,
-            TotalSteps: waypoints.Count);
+            TotalSteps: waypoints.Count,
+            ActiveTripId: null,
+            ScheduledStartAt: request.ScheduledStartAt,
+            ScheduledStopAt: request.ScheduledStopAt);
 
         _statuses[request.VesselId] = initialStatus;
 
         _ = Task.Run(
-            () => RunLoopAsync(request.VesselId, request.VesselCode, label, tripCount, delayMs, waypoints, activeZones, cts.Token),
+            () => RunLoopAsync(
+                request.VesselId,
+                request.VesselCode,
+                label,
+                tripCount,
+                delayMs,
+                idleGapMs,
+                request.ScheduledStartAt,
+                request.ScheduledStopAt,
+                request.CreateTripRecords,
+                waypoints,
+                activeZones,
+                cts.Token),
             cts.Token);
 
         return (true, null, initialStatus);
@@ -318,34 +470,17 @@ public sealed class SimulationRunnerService(
             return null;
 
         var loadZone = activeZones.FirstOrDefault(z =>
-            string.Equals(z.ZoneType, "LOAD_ZONE", StringComparison.OrdinalIgnoreCase) &&
+            IsLoadZone(z.ZoneType) &&
             z.Name.Contains(filter, StringComparison.OrdinalIgnoreCase));
 
         var dumpZone = activeZones.FirstOrDefault(z =>
-            string.Equals(z.ZoneType, "DUMP_ZONE", StringComparison.OrdinalIgnoreCase) &&
+            IsDumpZone(z.ZoneType) &&
             z.Name.Contains(filter, StringComparison.OrdinalIgnoreCase));
 
         if (loadZone is null || dumpZone is null)
             return null;
 
-        if (!TryGetPolygonInteriorPoint(loadZone.GeoJsonGeometry, out double loadLat, out double loadLon) ||
-            !TryGetPolygonInteriorPoint(dumpZone.GeoJsonGeometry, out double dumpLat, out double dumpLon))
-        {
-            return null;
-        }
-
-        double midLat = (loadLat + dumpLat) / 2.0;
-        double midLon = (loadLon + dumpLon) / 2.0;
-
-        return new SimWaypoint[]
-        {
-            new(loadLat - 0.0020, loadLon - 0.0020, 8.0m, 45, 1.2m, "APPROACH_LOAD"),
-            new(loadLat, loadLon, 3.5m, 65, 3.5m, "LOADING_DREDGING"),
-            new(midLat, midLon, 14.0m, 135, 3.5m, "TRANSIT_TO_DUMP"),
-            new(dumpLat, dumpLon, 4.0m, 180, 3.5m, "ENTER_DUMP"),
-            new(dumpLat, dumpLon, 2.5m, 180, 1.0m, "DUMPING"),
-            new(dumpLat + 0.0050, dumpLon, 13.0m, 0, 1.0m, "EXIT_DUMP_RETURN")
-        };
+        return BuildWaypointsFromZonePair(loadZone, dumpZone);
     }
 
     private static bool TryGetPolygonInteriorPoint(string geoJson, out double lat, out double lon)
