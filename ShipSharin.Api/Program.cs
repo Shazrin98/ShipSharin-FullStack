@@ -300,6 +300,20 @@ app.MapPost("/api/admin/simulations/start", async (
     return Results.Accepted($"/api/admin/simulations/status?vesselId={req.VesselId}", result.Status);
 }).RequireAuthorization(policy => policy.RequireRole("Admin"));
 
+app.MapPost("/api/admin/simulations/stack", async (
+    StackedSimulationStartRequest req,
+    SimulationRunnerService simRunner,
+    CancellationToken ct) =>
+{
+    var result = await simRunner.TryStartStackAsync(req, ct);
+    if (!result.Ok)
+    {
+        return Results.BadRequest(new { error = result.Error });
+    }
+
+    return Results.Accepted($"/api/admin/simulations/status?vesselId={req.VesselId}", result.Status);
+}).RequireAuthorization(policy => policy.RequireRole("Admin"));
+
 app.MapPost("/api/admin/simulations/stop", (
     long vesselId,
     SimulationRunnerService simRunner) =>
@@ -459,6 +473,31 @@ app.MapDelete("/api/admin/users/{userId:long}", async (
 
     return Results.Ok(new { userId, deleted = true });
 }).RequireAuthorization(policy => policy.RequireRole("Admin"));
+
+app.MapGet("/api/trips/fleet-monitor", async (
+    ClaimsPrincipal principal,
+    TelemetryQueryRepository repo,
+    SimulationRunnerService simRunner,
+    CancellationToken ct,
+    DateTimeOffset? from = null,
+    DateTimeOffset? to = null,
+    string simFilter = "all") =>
+{
+    bool isAdmin = principal.IsInRole("Admin");
+    bool includeSimulated = !isAdmin || !string.Equals(simFilter, "real", StringComparison.OrdinalIgnoreCase);
+    bool? simulatedOnly = isAdmin && string.Equals(simFilter, "simulated", StringComparison.OrdinalIgnoreCase)
+        ? true
+        : null;
+
+    var vesselsMonitor = await repo.GetFleetMonitorAsync(from, to, includeSimulated, simulatedOnly, ct);
+    var simStatuses = isAdmin ? simRunner.GetAllStatuses() : Array.Empty<SimulationStatusDto>();
+
+    return Results.Ok(new
+    {
+        vessels = vesselsMonitor,
+        simulations = simStatuses
+    });
+}).RequireAuthorization();
 
 app.MapHub<TelemetryHub>("/hubs/telemetry").RequireAuthorization();
 

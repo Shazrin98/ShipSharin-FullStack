@@ -86,6 +86,18 @@ public sealed record AdminVesselDto(
     bool IsActive
 );
 
+public sealed record FleetVesselTripMonitorDto(
+    long VesselId,
+    string VesselCode,
+    string VesselName,
+    string VesselType,
+    bool IsActive,
+    TripDto? ActiveTrip,
+    TripDto? LatestTrip,
+    int TotalTripsInRange,
+    decimal TotalDumpM3InRange
+);
+
 public sealed class TelemetryQueryRepository(string connectionString)
 {
     public async Task<IReadOnlyList<AdminVesselDto>> GetAllVesselsForAdminAsync(CancellationToken ct)
@@ -119,6 +131,110 @@ public sealed class TelemetryQueryRepository(string connectionString)
         }
 
         return list;
+    }
+
+    public async Task<IReadOnlyList<FleetVesselTripMonitorDto>> GetFleetMonitorAsync(
+        DateTimeOffset? from,
+        DateTimeOffset? to,
+        bool includeSimulated,
+        bool? simulatedOnly,
+        CancellationToken ct)
+    {
+        await using var conn = new NpgsqlConnection(connectionString);
+        await conn.OpenAsync(ct);
+
+        var tripConditions = new List<string> { "t.vessel_id = v.vessel_id" };
+        if (!includeSimulated)
+            tripConditions.Add("t.is_simulated = FALSE");
+        else if (simulatedOnly == true)
+            tripConditions.Add("t.is_simulated = TRUE");
+        if (from.HasValue)
+            tripConditions.Add("t.started_at >= @fromUtc");
+        if (to.HasValue)
+            tripConditions.Add("t.started_at <= @toUtc");
+
+        string scopedTripWhere = string.Join(" AND ", tripConditions);
+
+        string sql = $"""
+            SELECT
+                v.vessel_id,
+                v.vessel_code,
+                v.vessel_name,
+                v.vessel_type,
+                v.is_active,
+                act.trip_id, act.status, act.started_at, act.ended_at, act.start_draft_m, act.end_draft_m, act.estimated_dump_m3, act.is_simulated, act.parent_trip_id,
+                lat.trip_id, lat.status, lat.started_at, lat.ended_at, lat.start_draft_m, lat.end_draft_m, lat.estimated_dump_m3, lat.is_simulated, lat.parent_trip_id,
+                COALESCE(agg.total_trips, 0) AS total_trips,
+                COALESCE(agg.total_dump_m3, 0) AS total_dump_m3
+            FROM vessels v
+            LEFT JOIN LATERAL (
+                SELECT t.*
+                FROM trips t
+                WHERE {scopedTripWhere}
+                  AND t.status = 'IN_PROGRESS'
+                ORDER BY t.started_at DESC, t.trip_id DESC
+                LIMIT 1
+            ) act ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT t.*
+                FROM trips t
+                WHERE {scopedTripWhere}
+                ORDER BY t.started_at DESC, t.trip_id DESC
+                LIMIT 1
+            ) lat ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT
+                    COUNT(*)::int AS total_trips,
+                    COALESCE(SUM(t.estimated_dump_m3), 0) AS total_dump_m3
+                FROM trips t
+                WHERE {scopedTripWhere}
+            ) agg ON TRUE
+            WHERE v.is_active = TRUE
+            ORDER BY v.vessel_code ASC;
+            """;
+
+        await using var cmd = new NpgsqlCommand(sql, conn);
+        if (from.HasValue)
+            cmd.Parameters.Add("fromUtc", NpgsqlDbType.TimestampTz).Value = from.Value.UtcDateTime;
+        if (to.HasValue)
+            cmd.Parameters.Add("toUtc", NpgsqlDbType.TimestampTz).Value = to.Value.UtcDateTime;
+
+        static TripDto? ReadTrip(NpgsqlDataReader r, int startCol, long vesselId)
+        {
+            if (r.IsDBNull(startCol)) return null;
+            return new TripDto(
+                TripId: r.GetInt64(startCol),
+                VesselId: vesselId,
+                Status: r.GetString(startCol + 1),
+                StartedAt: r.GetFieldValue<DateTimeOffset>(startCol + 2),
+                EndedAt: r.IsDBNull(startCol + 3) ? null : r.GetFieldValue<DateTimeOffset>(startCol + 3),
+                StartDraftM: r.IsDBNull(startCol + 4) ? null : r.GetDecimal(startCol + 4),
+                EndDraftM: r.IsDBNull(startCol + 5) ? null : r.GetDecimal(startCol + 5),
+                EstimatedDumpM3: r.IsDBNull(startCol + 6) ? null : r.GetDecimal(startCol + 6),
+                IsSimulated: r.GetBoolean(startCol + 7),
+                ParentTripId: r.IsDBNull(startCol + 8) ? null : r.GetInt64(startCol + 8)
+            );
+        }
+
+        var rows = new List<FleetVesselTripMonitorDto>();
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            long vId = reader.GetInt64(0);
+            rows.Add(new FleetVesselTripMonitorDto(
+                VesselId: vId,
+                VesselCode: reader.GetString(1),
+                VesselName: reader.GetString(2),
+                VesselType: reader.GetString(3),
+                IsActive: reader.GetBoolean(4),
+                ActiveTrip: ReadTrip(reader, 5, vId),
+                LatestTrip: ReadTrip(reader, 14, vId),
+                TotalTripsInRange: reader.GetInt32(23),
+                TotalDumpM3InRange: reader.GetDecimal(24)
+            ));
+        }
+
+        return rows;
     }
 
     public async Task<long> CreateVesselAsync(UpsertVesselRequest req, CancellationToken ct)

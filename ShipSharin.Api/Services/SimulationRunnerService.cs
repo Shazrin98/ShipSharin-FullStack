@@ -34,7 +34,9 @@ public sealed record SimulationStatusDto(
     long? ActiveTripId = null,
     DateTimeOffset? ScheduledStartAt = null,
     DateTimeOffset? ScheduledStopAt = null,
-    string? LastError = null
+    string? LastError = null,
+    int QueueItemIndex = 1,
+    int QueueItemTotal = 1
 );
 
 public sealed record SimWaypoint(
@@ -46,6 +48,22 @@ public sealed record SimWaypoint(
     string Stage
 );
 
+public sealed record StackedTripItemRequest(
+    long? LoadGeofenceId,
+    long? DumpGeofenceId,
+    int TripCount = 1,
+    int StepDelayMs = 1500,
+    double IdleGapMinutes = 0,
+    DateTimeOffset? ScheduledStartAt = null,
+    DateTimeOffset? ScheduledStopAt = null
+);
+
+public sealed record StackedSimulationStartRequest(
+    long VesselId,
+    IReadOnlyList<StackedTripItemRequest> Items,
+    bool AppendToExisting = false
+);
+
 public sealed class SimulationRunnerService(
     IHubContext<TelemetryHub> hubContext,
     GeofenceTransitionTracker transitionTracker,
@@ -55,6 +73,12 @@ public sealed class SimulationRunnerService(
 {
     private readonly ConcurrentDictionary<long, CancellationTokenSource> _activeRuns = new();
     private readonly ConcurrentDictionary<long, SimulationStatusDto> _statuses = new();
+    private readonly ConcurrentDictionary<long, ConcurrentQueue<StackedTripItemRequest>> _queues = new();
+
+    public IReadOnlyList<SimulationStatusDto> GetAllStatuses() =>
+    _statuses.Values
+        .OrderBy(s => s.VesselCode, StringComparer.OrdinalIgnoreCase)
+        .ToList();
 
     private string GetConnectionString() =>
         configuration.GetConnectionString("Postgres")
@@ -123,13 +147,18 @@ public sealed class SimulationRunnerService(
 
     public bool Stop(long vesselId)
     {
+        if (_queues.TryRemove(vesselId, out var q))
+        {
+            while (q.TryDequeue(out _)) { }
+        }
+
         if (_activeRuns.TryRemove(vesselId, out var cts))
         {
             cts.Cancel();
             cts.Dispose();
             if (_statuses.TryGetValue(vesselId, out var current))
             {
-                _statuses[vesselId] = current with { IsRunning = false };
+                _statuses[vesselId] = current with { State = "Stopped", IsRunning = false, ActiveTripId = null };
             }
             return true;
         }
@@ -167,7 +196,10 @@ public sealed class SimulationRunnerService(
         bool createTripRecords,
         IReadOnlyList<SimWaypoint> waypoints,
         IReadOnlyList<ActiveGeofenceZone> activeZones,
-        CancellationToken ct)
+        CancellationToken ct,
+        int queueItemIndex = 1,
+        int queueItemTotal = 1,
+        bool keepActiveAfterLoop = false)
     {
         long? activeTripId = null;
         decimal currentStartDraft = 3.5m;
@@ -286,12 +318,15 @@ public sealed class SimulationRunnerService(
 
             _statuses[vesselId] = new SimulationStatusDto(
                 vesselId, vesselCode, corridor,
-                State: "Completed", IsRunning: false,
+                State: keepActiveAfterLoop ? "Idle" : "Completed",
+                IsRunning: keepActiveAfterLoop,
                 CurrentTrip: currentTripNum, TotalTrips: tripCount,
                 CurrentStep: currentStepNum, TotalSteps: waypoints.Count,
                 ActiveTripId: null,
                 ScheduledStartAt: scheduledStartAt,
-                ScheduledStopAt: scheduledStopAt);
+                ScheduledStopAt: scheduledStopAt,
+                QueueItemIndex: queueItemIndex,
+                QueueItemTotal: queueItemTotal);
         }
         catch (OperationCanceledException)
         {
@@ -322,7 +357,10 @@ public sealed class SimulationRunnerService(
         }
         finally
         {
-            _activeRuns.TryRemove(vesselId, out _);
+            if (!keepActiveAfterLoop)
+            {
+                _activeRuns.TryRemove(vesselId, out _);
+            }
         }
     }
 
@@ -435,6 +473,156 @@ public sealed class SimulationRunnerService(
             cts.Token);
 
         return (true, null, initialStatus);
+    }
+
+    public async Task<(bool Ok, string? Error, SimulationStatusDto? Status)> TryStartStackAsync(
+        StackedSimulationStartRequest request,
+        CancellationToken ct)
+    {
+        if (request.Items is null || request.Items.Count == 0)
+            return (false, "At least one stacked trip item is required.", null);
+
+        var allVessels = await repo.GetAllVesselsForAdminAsync(ct);
+        var vessel = allVessels.FirstOrDefault(v => v.VesselId == request.VesselId && v.IsActive);
+        if (vessel is null)
+            return (false, $"Active vessel {request.VesselId} not found.", null);
+
+        var zones = await repo.GetActiveGeofencesAsync(ct);
+        var activeZones = zones
+            .Select(z => new ActiveGeofenceZone(z.GeofenceId, z.Name, z.ZoneType, z.GeoJsonGeometry))
+            .ToList();
+
+        foreach (var item in request.Items)
+        {
+            if (item.TripCount is < 1 or > 20)
+                return (false, "Each stacked item TripCount must be between 1 and 20.", null);
+
+            if (item.StepDelayMs is < 300 or > 15000)
+                return (false, "Each stacked item StepDelayMs must be between 300 and 15000.", null);
+
+            if (!item.LoadGeofenceId.HasValue || !item.DumpGeofenceId.HasValue)
+                return (false, "Each stacked item requires both LoadGeofenceId and DumpGeofenceId.", null);
+
+            bool validLoad = activeZones.Any(z => z.GeofenceId == item.LoadGeofenceId.Value && IsLoadZone(z.ZoneType));
+            bool validDump = activeZones.Any(z => z.GeofenceId == item.DumpGeofenceId.Value && IsDumpZone(z.ZoneType));
+            if (!validLoad || !validDump)
+                return (false, "One or more selected Dredging/Dumping geofences are invalid or inactive.", null);
+        }
+
+        if (!request.AppendToExisting)
+        {
+            Stop(request.VesselId);
+        }
+
+        var queue = _queues.GetOrAdd(request.VesselId, _ => new ConcurrentQueue<StackedTripItemRequest>());
+        foreach (var item in request.Items)
+        {
+            queue.Enqueue(item);
+        }
+
+        if (request.AppendToExisting && _activeRuns.ContainsKey(request.VesselId))
+        {
+            var current = _statuses.GetValueOrDefault(request.VesselId);
+            return (true, null, current);
+        }
+
+        var cts = new CancellationTokenSource();
+        _activeRuns[request.VesselId] = cts;
+
+        var first = request.Items[0];
+        var initialStatus = new SimulationStatusDto(
+            VesselId: request.VesselId,
+            VesselCode: vessel.VesselCode,
+            Corridor: $"Stack ({request.Items.Count} items)",
+            State: first.ScheduledStartAt.HasValue && first.ScheduledStartAt.Value > DateTimeOffset.UtcNow ? "Scheduled" : "Running",
+            IsRunning: true,
+            CurrentTrip: 0,
+            TotalTrips: first.TripCount,
+            CurrentStep: 0,
+            TotalSteps: 6,
+            ActiveTripId: null,
+            ScheduledStartAt: first.ScheduledStartAt,
+            ScheduledStopAt: first.ScheduledStopAt,
+            QueueItemIndex: 1,
+            QueueItemTotal: request.Items.Count);
+
+        _statuses[request.VesselId] = initialStatus;
+
+        _ = Task.Run(
+            () => RunStackLoopAsync(request.VesselId, vessel.VesselCode, cts.Token),
+            cts.Token);
+
+        return (true, null, initialStatus);
+    }
+
+    private async Task RunStackLoopAsync(long vesselId, string vesselCode, CancellationToken ct)
+    {
+        int itemIndex = 0;
+        try
+        {
+            while (!ct.IsCancellationRequested &&
+                   _queues.TryGetValue(vesselId, out var queue) &&
+                   queue.TryDequeue(out var item))
+            {
+                itemIndex++;
+                int totalInBatch = itemIndex + queue.Count;
+
+                var zones = await repo.GetActiveGeofencesAsync(ct);
+                var activeZones = zones
+                    .Select(z => new ActiveGeofenceZone(z.GeofenceId, z.Name, z.ZoneType, z.GeoJsonGeometry))
+                    .ToList();
+
+                var loadZone = activeZones.FirstOrDefault(z => z.GeofenceId == item.LoadGeofenceId && IsLoadZone(z.ZoneType));
+                var dumpZone = activeZones.FirstOrDefault(z => z.GeofenceId == item.DumpGeofenceId && IsDumpZone(z.ZoneType));
+                if (loadZone is null || dumpZone is null)
+                    continue;
+
+                var waypoints = BuildWaypointsFromZonePair(loadZone, dumpZone);
+                if (waypoints is null)
+                    continue;
+
+                string label = $"{loadZone.Name} -> {dumpZone.Name}";
+                int idleGapMs = (int)Math.Clamp(Math.Round(item.IdleGapMinutes * 60_000), 0, 3_600_000);
+
+                await RunLoopAsync(
+                    vesselId,
+                    vesselCode,
+                    label,
+                    Math.Clamp(item.TripCount, 1, 20),
+                    Math.Clamp(item.StepDelayMs, 300, 15000),
+                    idleGapMs,
+                    item.ScheduledStartAt,
+                    item.ScheduledStopAt,
+                    createTripRecords: true,
+                    waypoints,
+                    activeZones,
+                    ct,
+                    queueItemIndex: itemIndex,
+                    queueItemTotal: totalInBatch,
+                    keepActiveAfterLoop: !queue.IsEmpty);
+
+                if (!ct.IsCancellationRequested && !queue.IsEmpty && idleGapMs > 0)
+                {
+                    if (_statuses.TryGetValue(vesselId, out var current))
+                    {
+                        _statuses[vesselId] = current with { State = "Idle", IsRunning = true, ActiveTripId = null };
+                    }
+                    await Task.Delay(idleGapMs, ct);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            if (_statuses.TryGetValue(vesselId, out var current))
+            {
+                _statuses[vesselId] = current with { State = "Stopped", IsRunning = false, ActiveTripId = null };
+            }
+        }
+        finally
+        {
+            _activeRuns.TryRemove(vesselId, out _);
+            _queues.TryRemove(vesselId, out _);
+        }
     }
 
     private static IReadOnlyList<SimWaypoint>? BuildWaypointsFromZonePair(

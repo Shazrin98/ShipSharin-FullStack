@@ -37,6 +37,43 @@ export interface SimulationStatus {
   scheduledStartAt?: string | null;
   scheduledStopAt?: string | null;
   lastError?: string | null;
+  queueItemIndex?: number;
+  queueItemTotal?: number;
+}
+
+export interface StackedTripItemDraft {
+  loadGeofenceId: number | null;
+  dumpGeofenceId: number | null;
+  tripCount: number;
+  stepDelayMs: number;
+  idleGapMinutes: number;
+  scheduledStartAt: string | null;
+  scheduledStopAt: string | null;
+}
+
+export interface FleetTripSummaryItem {
+  tripId: number;
+  vesselId: number;
+  status: string;
+  startedAt: string;
+  endedAt?: string | null;
+  startDraftM?: number | null;
+  endDraftM?: number | null;
+  estimatedDumpM3?: number | null;
+  isSimulated: boolean;
+  parentTripId?: number | null;
+}
+
+export interface FleetVesselTripMonitorItem {
+  vesselId: number;
+  vesselCode: string;
+  vesselName: string;
+  vesselType: string;
+  isActive: boolean;
+  activeTrip: FleetTripSummaryItem | null;
+  latestTrip: FleetTripSummaryItem | null;
+  totalTripsInRange: number;
+  totalDumpM3InRange: number;
 }
 
 @Component({
@@ -119,6 +156,11 @@ export class App implements OnInit, OnDestroy {
   simScheduledStart = signal<string>('');
   simScheduledStop = signal<string>('');
   simIdleGapMs = signal<number>(10000);
+  readonly queuedTripItems = signal<StackedTripItemDraft[]>([]);
+
+  // Fleet monitor
+  readonly fleetMonitorOpen = signal(false);
+  readonly fleetMonitorRows = signal<FleetVesselTripMonitorItem[]>([]);
 
   readonly loadZones = computed(() =>
     this.geofences().filter((z) => {
@@ -136,6 +178,7 @@ export class App implements OnInit, OnDestroy {
 
   readonly simLoadGeofenceId = signal<number | null>(null);
   readonly simDumpGeofenceId = signal<number | null>(null);
+  readonly allSimStatuses = signal<SimulationStatus[]>([]);
 
   // Vessel management (Admin only)
   readonly vesselsPanelOpen = signal(false);
@@ -206,6 +249,9 @@ export class App implements OnInit, OnDestroy {
       this.refreshMapOverlays();
       if (this.selectedVesselId() === evt.vesselId) {
         this.loadTripsAndRoute(evt.vesselId);
+      }
+      if (this.fleetMonitorOpen()) {
+        void this.loadFleetMonitor();
       }
     });
 
@@ -303,6 +349,13 @@ export class App implements OnInit, OnDestroy {
     this.mapInitialized = true;
   }
 
+  simStatusForVessel(vesselId: number): SimulationStatus | null {
+    if (this.simLiveStatus()?.vesselId === vesselId) {
+      return this.simLiveStatus();
+    }
+    return this.allSimStatuses().find(s => s.vesselId === vesselId) ?? null;
+  }
+
   toggleVesselsPanel(): void {
     this.vesselsMessage.set(null);
     const next = !this.vesselsPanelOpen();
@@ -310,6 +363,43 @@ export class App implements OnInit, OnDestroy {
     if (next) {
       void this.loadAdminVessels();
     }
+  }
+
+  toggleFleetMonitor(): void {
+    const next = !this.fleetMonitorOpen();
+    this.fleetMonitorOpen.set(next);
+    if (next) {
+      void this.loadFleetMonitor();
+    }
+  }
+
+  async loadFleetMonitor(): Promise<void> {
+    try {
+      const params = new URLSearchParams();
+      params.set('simFilter', this.simFilter());
+      const fromIso = this.buildFromIso();
+      const toIso = this.buildToIso();
+      if (fromIso) params.set('from', fromIso);
+      if (toIso) params.set('to', toIso);
+
+      const res = await fetch(`${environment.apiBaseUrl}/api/trips/fleet-monitor?${params.toString()}`, {
+        credentials: 'include'
+      });
+      if (res.ok) {
+        const data = await res.json();
+        this.fleetMonitorRows.set(data.vessels ?? []);
+        if (this.isAdmin() && Array.isArray(data.simulations)) {
+          this.allSimStatuses.set(data.simulations);
+        }
+      }
+    } catch {
+      // Keep existing monitor state on transient error
+    }
+  }
+
+  async focusVesselFromMonitor(vesselId: number): Promise<void> {
+    this.fleetMonitorOpen.set(false);
+    await this.selectVessel(vesselId);
   }
 
   async loadAdminVessels(): Promise<void> {
@@ -364,8 +454,8 @@ export class App implements OnInit, OnDestroy {
 
   async saveVessel(): Promise<void> {
     if (!this.vesselCodeInput().trim() ||
-        !this.vesselNameInput().trim() ||
-        !this.vesselImeiInput().trim()) {
+      !this.vesselNameInput().trim() ||
+      !this.vesselImeiInput().trim()) {
       this.vesselsMessage.set('Vessel Code, Vessel Name, and IMEI are required.');
       return;
     }
@@ -805,6 +895,7 @@ export class App implements OnInit, OnDestroy {
 
       this.refreshMapOverlays();
       this.centerOnSelectedVessel();
+      void this.loadFleetMonitor();
     } catch (err) {
       this.errorMsg.set(
         err instanceof Error ? err.message : 'Failed to load data from ShipSharin.Api'
@@ -1021,17 +1112,8 @@ export class App implements OnInit, OnDestroy {
 
   async startSimulation(): Promise<void> {
     const vesselId = Number(this.simVesselId());
-    const vessel = this.vessels().find((v) => v.vesselId === vesselId);
-    const vesselCode = vessel?.vesselCode ?? 'GALLE 2001';
-    const loadGeofenceId = this.simLoadGeofenceId() ?? this.loadZones()[0]?.geofenceId ?? null;
-    const dumpGeofenceId = this.simDumpGeofenceId() ?? this.dumpZones()[0]?.geofenceId ?? null;
-    const tripCount = Math.min(20, Math.max(1, Number(this.simTripCount()) || 1));
-    const stepDelayMs = Math.min(15000, Math.max(300, Number(this.simStepDelayMs()) || 1500));
-    const idleGapMinutes = Math.min(60, Math.max(0, Number(this.simIdleGapMinutes()) || 0));
-    const idleGapMs = Math.round(idleGapMinutes * 60_000);
-
-    if (!loadGeofenceId || !dumpGeofenceId) {
-      this.simStatusMessage.set('Select both an active Dredging Zone and Dumping Zone first.');
+    if (!vesselId) {
+      this.simStatusMessage.set('Select a vessel first.');
       return;
     }
 
@@ -1043,25 +1125,47 @@ export class App implements OnInit, OnDestroy {
       return;
     }
 
+    let itemsToRun: StackedTripItemDraft[];
+    const existingQueue = this.queuedTripItems();
+
+    if (existingQueue.length > 0) {
+      itemsToRun = existingQueue;
+    } else {
+      const loadGeofenceId = this.simLoadGeofenceId() ?? this.loadZones()[0]?.geofenceId ?? null;
+      const dumpGeofenceId = this.simDumpGeofenceId() ?? this.dumpZones()[0]?.geofenceId ?? null;
+
+      if (!loadGeofenceId || !dumpGeofenceId) {
+        this.simStatusMessage.set('Select both an active Dredging Zone and Dumping Zone first.');
+        return;
+      }
+
+      const tripCount = Math.min(20, Math.max(1, Number(this.simTripCount()) || 1));
+      const stepDelayMs = Math.min(15000, Math.max(300, Number(this.simStepDelayMs()) || 1500));
+      const idleGapMinutes = Math.min(60, Math.max(0, Number(this.simIdleGapMinutes()) || 0));
+
+      itemsToRun = [{
+        loadGeofenceId,
+        dumpGeofenceId,
+        tripCount,
+        stepDelayMs,
+        idleGapMinutes,
+        scheduledStartAt,
+        scheduledStopAt
+      }];
+    }
+
     this.simBusy.set(true);
     this.simStatusMessage.set(null);
 
     try {
-      const res = await fetch(`${environment.apiBaseUrl}/api/admin/simulations/start`, {
+      const res = await fetch(`${environment.apiBaseUrl}/api/admin/simulations/stack`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({
           vesselId,
-          vesselCode,
-          loadGeofenceId,
-          dumpGeofenceId,
-          tripCount,
-          stepDelayMs,
-          idleGapMs,
-          scheduledStartAt,
-          scheduledStopAt,
-          createTripRecords: true
+          items: itemsToRun,
+          appendToExisting: false
         })
       });
 
@@ -1073,13 +1177,17 @@ export class App implements OnInit, OnDestroy {
 
       const status: SimulationStatus = await res.json();
       this.simLiveStatus.set(status);
+      this.queuedTripItems.set([]);
 
+      const totalTripsPlanned = itemsToRun.reduce((sum, item) => sum + item.tripCount, 0);
       if (status.state === 'Scheduled' && status.scheduledStartAt) {
         this.simStatusMessage.set(
-          `Scheduled ${tripCount} trip(s) starting at ${new Date(status.scheduledStartAt).toLocaleString()}.`
+          `Scheduled ${totalTripsPlanned} trip(s) across ${itemsToRun.length} stack item(s) starting at ${new Date(status.scheduledStartAt).toLocaleString()}.`
         );
       } else {
-        this.simStatusMessage.set(`Started ${tripCount} simulated trip(s).`);
+        this.simStatusMessage.set(
+          `Started ${totalTripsPlanned} simulated trip(s) across ${itemsToRun.length} stack item(s).`
+        );
       }
 
       if (this.simPollTimer) {
@@ -1126,5 +1234,61 @@ export class App implements OnInit, OnDestroy {
     } finally {
       this.simBusy.set(false);
     }
+  }
+
+  private buildCurrentTripItemDraft(): StackedTripItemDraft | null {
+    const loadId = this.simLoadGeofenceId() ?? this.loadZones()[0]?.geofenceId ?? null;
+    const dumpId = this.simDumpGeofenceId() ?? this.dumpZones()[0]?.geofenceId ?? null;
+    if (!loadId || !dumpId) {
+      this.simStatusMessage.set('Select both an active Dredging Zone and Dumping Zone first.');
+      return null;
+    }
+
+    const scheduledStartAt = this.toIsoOrNull(this.simScheduledStart());
+    const scheduledStopAt = this.toIsoOrNull(this.simScheduledStop());
+
+    if (scheduledStartAt && scheduledStopAt && new Date(scheduledStopAt) <= new Date(scheduledStartAt)) {
+      this.simStatusMessage.set('Scheduled Stop must be later than Scheduled Start.');
+      return null;
+    }
+
+    const tripCount = Math.min(20, Math.max(1, Number(this.simTripCount()) || 1));
+    const stepDelayMs = Math.min(15000, Math.max(300, Number(this.simStepDelayMs()) || 1500));
+    const idleGapMinutes = Math.min(60, Math.max(0, Number(this.simIdleGapMinutes()) || 0));
+
+    const startRaw = this.simScheduledStart().trim();
+    const stopRaw = this.simScheduledStop().trim();
+
+    return {
+      loadGeofenceId: loadId,
+      dumpGeofenceId: dumpId,
+      tripCount,
+      stepDelayMs,
+      idleGapMinutes,
+      scheduledStartAt,
+      scheduledStopAt
+    };
+  }
+
+  addTripToStack(): void {
+    this.simStatusMessage.set(null);
+    const draft = this.buildCurrentTripItemDraft();
+    if (!draft) return;
+
+    this.queuedTripItems.update(list => [...list, draft]);
+    this.simStatusMessage.set(`Added item #${this.queuedTripItems().length} to stack.`);
+  }
+
+  removeQueuedTripItem(index: number): void {
+    this.queuedTripItems.update(list => list.filter((_, i) => i !== index));
+  }
+
+  clearQueuedTripItems(): void {
+    this.queuedTripItems.set([]);
+  }
+
+  zoneNameById(id: number | null): string {
+    if (!id) return 'None';
+    return this.geofences().find(z => z.geofenceId === id)?.name ?? `#${id}`;
   }
 }

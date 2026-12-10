@@ -106,6 +106,10 @@
       </button>
       }
 
+      <button type="button" class="secondary-btn" (click)="toggleFleetMonitor()">
+        Fleet Trips
+      </button>
+
       <button type="button" class="nav-btn alert-btn" (click)="toggleAlertsDrawer()">
         Alerts ({{ alertHistory().length }})
       </button>
@@ -413,9 +417,33 @@
         (input)="simIdleGapMinutes.set(+$any($event.target).value)" />
     </label>
 
+    @if (queuedTripItems().length > 0) {
+    <div class="stack-queue-box">
+      <div class="stack-queue-header">
+        <strong>Stacked Queue ({{ queuedTripItems().length }})</strong>
+        <button type="button" class="link-btn" (click)="clearQueuedTripItems()">Clear</button>
+      </div>
+      @for (item of queuedTripItems(); track $index) {
+      <div class="stack-queue-row">
+        <div>
+          <strong>#{{ $index + 1 }}</strong>
+          {{ zoneNameById(item.loadGeofenceId) }} → {{ zoneNameById(item.dumpGeofenceId) }}
+          <small>
+            ({{ item.tripCount }} trip(s), {{ item.stepDelayMs }}ms step, {{ item.idleGapMinutes }}m idle)
+          </small>
+        </div>
+        <button type="button" class="secondary-btn" (click)="removeQueuedTripItem($index)">Remove</button>
+      </div>
+      }
+    </div>
+    }
+
     @if (simLiveStatus(); as st) {
     <div class="sim-progress">
-      <span>State: <strong>{{ st.state }}</strong> ({{ st.isRunning ? 'Active' : 'Inactive' }})</span>
+      <span>
+        Stack Item <strong>{{ st.queueItemIndex ?? 1 }}/{{ st.queueItemTotal ?? 1 }}</strong>
+        · State: <strong>{{ st.state }}</strong> ({{ st.isRunning ? 'Active' : 'Inactive' }})
+      </span>
       <span>Trip {{ st.currentTrip }}/{{ st.totalTrips }} · Step {{ st.currentStep }}/{{ st.totalSteps }}</span>
       @if (st.activeTripId) {
       <span>Active Trip ID: #{{ st.activeTripId }}</span>
@@ -437,12 +465,15 @@
     }
 
     <div class="geofence-actions">
+      <button type="button" class="secondary-btn" [disabled]="simBusy()" (click)="addTripToStack()">
+        Add to Stack
+      </button>
       <button type="button" class="secondary-btn" [disabled]="simBusy() || !simLiveStatus()?.isRunning"
         (click)="stopSimulation()">
         Stop
       </button>
       <button type="button" class="primary-btn" [disabled]="simBusy()" (click)="startSimulation()">
-        {{ simBusy() ? 'Starting...' : 'Start Simulation' }}
+        {{ simBusy() ? 'Starting...' : (queuedTripItems().length > 0 ? 'Start Stack' : 'Start Simulation') }}
       </button>
     </div>
   </section>
@@ -592,6 +623,65 @@
           }
         </div>
       </div>
+      }
+    </div>
+  </section>
+  }
+
+  @if (fleetMonitorOpen()) {
+  <section class="fleet-monitor-drawer" aria-label="Fleet-Wide Trip Monitor">
+    <div class="geofence-modal-header">
+      <strong>Fleet Trip Monitor</strong>
+      <div class="alert-history-actions">
+        <button type="button" class="secondary-btn" (click)="loadFleetMonitor()">Sync</button>
+        <button type="button" class="toast-close" (click)="toggleFleetMonitor()">×</button>
+      </div>
+    </div>
+
+    <div class="fleet-monitor-list">
+      @for (row of fleetMonitorRows(); track row.vesselId) {
+      <div class="fleet-monitor-card">
+        <div class="fleet-monitor-top">
+          <div>
+            <strong>{{ row.vesselCode }}</strong> — {{ row.vesselName }}
+          </div>
+          <button type="button" class="secondary-btn" (click)="focusVesselFromMonitor(row.vesselId)">
+            Focus
+          </button>
+        </div>
+
+        @if (row.activeTrip; as act) {
+        <div class="fleet-monitor-active">
+          <span>
+            Active: <strong>Trip #{{ act.tripId }}</strong> ({{ act.status }})
+          </span>
+          @if (isAdmin()) {
+          <span class="badge" [class.sim-badge]="act.isSimulated" [class.real-badge]="!act.isSimulated">
+            {{ act.isSimulated ? 'SIM' : 'REAL' }}
+          </span>
+          }
+        </div>
+        } @else {
+        <div class="muted">No trip currently IN_PROGRESS</div>
+        }
+
+        @if (isAdmin()) {
+        @if (simStatusForVessel(row.vesselId); as s) {
+        @if (s.isRunning || s.state === 'Scheduled' || s.state === 'Idle') {
+        <div class="fleet-sim-line">
+          Sim: <strong>{{ s.state }}</strong> · Stack {{ s.queueItemIndex ?? 1 }}/{{ s.queueItemTotal ?? 1 }} · Trip {{ s.currentTrip }}/{{ s.totalTrips }} · Step {{ s.currentStep }}/{{ s.totalSteps }}
+        </div>
+        }
+        }
+        }
+
+        <div class="fleet-monitor-meta">
+          <span>Trips: <strong>{{ row.totalTripsInRange }}</strong></span>
+          <span>Dump: <strong>{{ row.totalDumpM3InRange | number:'1.2-2' }} m³</strong></span>
+        </div>
+      </div>
+      } @empty {
+      <div class="muted">No active vessels to monitor.</div>
       }
     </div>
   </section>
